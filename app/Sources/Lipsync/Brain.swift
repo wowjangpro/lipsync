@@ -182,13 +182,15 @@ final class Brain {
         p?.terminate()
     }
 
-    func user(_ text: String, screen: [String: Any], fromApp: Bool, before: String? = nil, rest: TimeInterval? = nil, halted: Bool = false, uid: Int? = nil, spoken: Bool = false) {
+    func user(_ text: String, screen: [String: Any], fromApp: Bool, before: String? = nil, rest: TimeInterval? = nil, halted: Bool = false, uid: Int? = nil, spoken: Bool = false, voices: String? = nil) {
         var m: [String: Any] = ["t": "user", "text": text, "screen": screen, "fromApp": fromApp]
         // 마이크로 들은 말은 두뇌의 듣는 담당이 먼저 가린다.
         if spoken { m["spoken"] = true }
         if let uid { m["uid"] = uid }
         if let before, let rest { m["follow"] = ["before": before, "after": rest] }
         if halted { m["halted"] = true }
+        // 한 덩어리 안에서 목소리가 바뀌었을 때만 붙는, 어느 부분이 누구 목소리인지 적은 한 줄.
+        if let voices { m["voices"] = voices }
         send(m)
     }
     func watched(_ id: Int, ok: Bool) { send(["t": "watched", "id": id, "ok": ok]) }
