@@ -124,6 +124,7 @@ final class Brain {
         if env["LIPSYNC_MODEL"] == nil { env["LIPSYNC_MODEL"] = Prefs.model }
         if env["LIPSYNC_EFFORT"] == nil { env["LIPSYNC_EFFORT"] = Prefs.effort }
         env["LIPSYNC_NOCODE"] = Prefs.noCode ? "on" : "off"
+        env["LIPSYNC_NAME"] = Prefs.callName
         if let token {
             env["CLAUDE_CODE_OAUTH_TOKEN"] = token
             env["CLAUDE_CONFIG_DIR"] = home.appending(path: "claude").path

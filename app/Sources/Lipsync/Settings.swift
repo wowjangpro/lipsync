@@ -35,6 +35,16 @@ enum Prefs {
         get { ProcessInfo.processInfo.environment["LIPSYNC_NOCODE"].map { $0 != "off" } ?? (d.object(forKey: "noCode") as? Bool ?? true) }
         set { d.set(newValue, forKey: "noCode") }
     }
+    /// 비서를 부르는 이름. 글자와 숫자와 띄어쓰기만, 2자에서 10자까지. 맞지 않으면 nil.
+    static func cleanName(_ raw: String) -> String? {
+        let t = String(raw.filter { $0.isLetter || $0.isNumber || $0 == " " }).trimmingCharacters(in: .whitespaces)
+        return t.count <= 10 && t.filter({ $0 != " " }).count >= 2 ? t : nil
+    }
+    static let defaultName = "립싱크"
+    static var callName: String {
+        get { (ProcessInfo.processInfo.environment["LIPSYNC_NAME"] ?? d.string(forKey: "callName")).flatMap(cleanName) ?? defaultName }
+        set { d.set(cleanName(newValue) ?? defaultName, forKey: "callName") }
+    }
     /// 듣기를 켜고 끄는 단축키. 조합 글쇠는 Carbon 값이다.
     static var hotKey: (code: Int, mods: Int) {
         get { (d.object(forKey: "hotKeyCode") as? Int ?? kVK_Space, d.object(forKey: "hotKeyMods") as? Int ?? (controlKey | optionKey)) }
@@ -59,6 +69,20 @@ enum Prefs {
 final class SettingsModel: ObservableObject {
     @Published var workAppOnly = Prefs.workAppOnly
     @Published var noCode = Prefs.noCode
+    @Published var callName = Prefs.callName
+    @Published var nameNote = ""
+    func setName() {
+        guard let n = Prefs.cleanName(callName) else {
+            nameNote = "글자와 숫자로 2자에서 10자까지 적어 주세요."
+            callName = Prefs.callName
+            return
+        }
+        nameNote = ""
+        guard n != Prefs.callName else { callName = n; return }
+        Prefs.callName = n
+        callName = n
+        onBrainPrefs()
+    }
     struct Choice: Identifiable, Equatable { let value: String, name: String, about: String, efforts: [String]; var id: String { value } }
     struct Plan: Identifiable { let id: Int, what: String, when: String }
     struct Veil: Identifiable { let key: String, name: String, whole: Bool; var id: String { key + (whole ? "a" : "w") } }
@@ -474,6 +498,11 @@ struct SettingsView: View {
                 Toggle("스피커 소리 걸러내기", isOn: Binding(get: { model.filtersSpeakers }, set: { model.filtersSpeakers = $0; model.onFilter($0) }))
                 hint("맥에서 나는 소리가 마이크로 다시 들어와 명령으로 들리는 것을 줄입니다.")
             }
+            Section("비서 이름") {
+                TextField("이름", text: Binding(get: { model.callName }, set: { model.callName = String($0.prefix(10)) }))
+                    .onSubmit { model.setName() }
+                hint(model.nameNote.isEmpty ? "일하는 중에 다른 목소리가 시키거나 글로 시킨 일에 말로 끼어들 때, 이 이름으로 시작하면 듣습니다. 예: \"\(Prefs.callName), 조금 더 빨리 해 줘\". 10자까지 적고 Return 을 누르면 바뀝니다. 또렷이 들리는 서너 글자 이름이 잘 인식됩니다." : model.nameNote)
+            }
             Section("내 목소리") {
                 LabeledContent("상태") {
                     switch model.voice.mode {
@@ -484,7 +513,7 @@ struct SettingsView: View {
                 }
                 if model.voice.mode == "learning" {
                     ProgressView(value: Double(min(model.voice.asked, model.voice.need)), total: Double(max(model.voice.need, 1)))
-                    hint("일을 시킨 횟수가 차면 가장 많이 시킨 목소리를 주인으로 정합니다. 그 전에는 누구의 말이든 듣습니다.")
+                    hint("일을 시킨 횟수가 차면 가장 많이 시킨 목소리를 주인으로 정합니다. 그 전에는 쉬고 있을 때 누구의 말이든 듣고, 일하는 중에는 그 일을 시킨 목소리의 말과 비서 이름으로 부른 말만 듣습니다.")
                 }
                 if let n = model.voice.enrolled {
                     VStack(alignment: .leading, spacing: 6) {
