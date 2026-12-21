@@ -123,6 +123,7 @@ final class Brain {
         // 설정 창에서 고른 모델과 생각 깊이. 고르지 않았으면 두뇌의 추천값을 쓴다.
         if env["LIPSYNC_MODEL"] == nil { env["LIPSYNC_MODEL"] = Prefs.model }
         if env["LIPSYNC_EFFORT"] == nil { env["LIPSYNC_EFFORT"] = Prefs.effort }
+        env["LIPSYNC_NOCODE"] = Prefs.noCode ? "on" : "off"
         if let token {
             env["CLAUDE_CODE_OAUTH_TOKEN"] = token
             env["CLAUDE_CONFIG_DIR"] = home.appending(path: "claude").path

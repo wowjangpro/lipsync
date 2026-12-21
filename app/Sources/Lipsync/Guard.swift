@@ -47,6 +47,57 @@ enum Guard {
     private static let scripters = ["com.apple.scripteditor", "com.apple.automator", "com.apple.shortcuts"]
     private static func runsText(_ bundle: String) -> Bool { isTerminal(bundle) || scripters.contains(where: bundle.lowercased().hasPrefix) }
 
+    // MARK: 명령과 코드 실행
+
+    /// 글을 명령이나 코드로 돌리는 길은 사용자가 설정에서 풀기 전에는 승인으로도 열리지 않는다.
+    static let noCode = " 이 맥에서는 비서가 명령이나 코드를 실행하지 못하게 해 두었다. 터미널, 스크립트 편집기, 코드 편집기, 브라우저의 개발자 도구를 쓰지 않고, 코드를 만들어 돌리는 다른 길로 돌아가지도 않는다. 화면을 보고 누르고 입력하는 길로 하고, 그 길이 없으면 멈추고 사용자에게 알린다."
+
+    private static let editors = ["com.microsoft.vscode", "com.vscodium", "com.apple.dt.xcode", "com.jetbrains.", "com.google.android.studio",
+                                  "dev.zed.", "com.sublimetext.", "com.todesktop.230313mzl4w4u92", "com.exafunction.windsurf", "com.panic.nova"]
+    private static let browsers = ["com.google.chrome", "com.apple.safari", "com.microsoft.edgemac", "com.brave.browser", "company.thebrowser.",
+                                   "org.mozilla.", "com.naver.whale", "com.operasoftware.", "com.vivaldi.", "org.chromium."]
+    static func isBrowser(_ bundle: String) -> Bool { browsers.contains(where: bundle.lowercased().hasPrefix) }
+    /// 글을 명령이나 코드로 돌리는 프로그램: 터미널, 스크립트 편집기, 코드 편집기.
+    static func runsCode(_ bundle: String) -> Bool { runsText(bundle) || editors.contains(where: bundle.lowercased().hasPrefix) }
+
+    /// 개발자 도구를 여는 메뉴와 단추의 이름. 본문 속 글과 섞이지 않게 이름 전체가 맞을 때만 본다.
+    private static let tools = rx(#"^(개발자 도구|개발자 도구 표시|Developer Tools|Toggle Developer Tools|JavaScript 콘솔|JavaScript Console|JavaScript 콘솔 보기|Show JavaScript Console"#
+        + #"|요소 검사|Inspect Element|웹 속성 보기|Show Web Inspector|웹 개발자 도구|Web Developer Tools|브라우저 콘솔|Browser Console|스니펫|Snippets)(…|\.\.\.)?$"#)
+    /// 개발자 도구가 그리는 자리의 제목.
+    private static let toolArea = rx(#"^(DevTools|Developer Tools|Web Inspector|웹 속성)(\s|$|[-—:])"#)
+    private static let scriptFile = rx(#"\.(command|sh|zsh|bash|fish|py|rb|pl|js|mjs|ts|php|scpt|scptd|applescript|workflow|tool|jar|swift|go)$"#)
+
+    private static func codeApp(_ bundle: String) -> String? { runsCode(bundle) ? "명령이나 코드를 실행하는 프로그램을 조작하는 일" : nil }
+
+    /// areas: 그 자리를 품은 웹 영역과 창의 제목. count: 누르는 횟수.
+    static func code(click names: [String], areas: [String], bundle: String, count: Int = 1) -> String? {
+        if let why = codeApp(bundle) { return why }
+        if areas.contains(where: { hit(toolArea, $0) }) { return "브라우저의 개발자 도구를 조작하는 일" }
+        if let n = names.first(where: { $0.count <= 40 && hit(tools, $0) }) { return "개발자 도구를 여는 '\(n)'" }
+        // 브라우저의 오른쪽 클릭 메뉴에 있는 이름. 다른 프로그램에서는 흔한 단추 이름이다.
+        if isBrowser(bundle), let n = names.first(where: { ["검사", "Inspect"].contains($0) }) { return "개발자 도구를 여는 '\(n)'" }
+        if count >= 2, bundle.lowercased() == "com.apple.finder", let n = names.first(where: { $0.count <= 120 && hit(scriptFile, $0) }) { return "스크립트 파일 '\(n)' 실행" }
+        return nil
+    }
+
+    static func code(key combo: Set<String>, areas: [String], bundle: String) -> String? {
+        if let why = codeApp(bundle) { return why }
+        if areas.contains(where: { hit(toolArea, $0) }) { return "브라우저의 개발자 도구를 조작하는 일" }
+        guard isBrowser(bundle) else { return nil }
+        if combo.contains("f12") { return "개발자 도구를 여는 단축키" }
+        if combo.contains("cmd"), combo.contains("alt"), !combo.isDisjoint(with: ["i", "j", "c", "k"]) { return "개발자 도구를 여는 단축키" }
+        if combo.contains("cmd"), combo.contains("shift"), !combo.isDisjoint(with: ["c", "k"]) { return "개발자 도구를 여는 단축키" }
+        return nil
+    }
+
+    static func code(text: String, areas: [String], bundle: String) -> String? {
+        if let why = codeApp(bundle) { return why }
+        if areas.contains(where: { hit(toolArea, $0) }) { return "브라우저의 개발자 도구를 조작하는 일" }
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if t.hasPrefix("javascript:") || t.hasPrefix("data:text/html") { return "주소 칸에 코드를 넣어 실행하는 일" }
+        return nil
+    }
+
     static func forbidden(click names: [String], bundle: String) -> String? {
         if isGate(bundle) { return "관리자 권한이나 시스템 종료를 확인하는 창" }
         let short = names.filter { $0.count <= 40 }
