@@ -43,6 +43,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var placing: Task<Void, Never>?
     private var statusItem: NSStatusItem?
     private var hotKey: EventHotKeyRef?
+    private var typeKey: EventHotKeyRef?
     private let voice = Voice()
     private var heardCount = 0
     private var monitors: [Any] = []
@@ -195,6 +196,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         m.onDeleteToken = { [weak self] in self?.deleteToken() }
         m.onPanel = { [weak self] on in if on { self?.panel.orderFrontRegardless() } else { self?.panel.orderOut(nil) } }
         m.onHotKey = { [weak self] in self?.bindHotKey() ?? false }
+        m.onTypeKey = { [weak self] in self?.bindTypeKey() ?? false }
         m.onSpeaks = { [weak self] on in self?.speaks = on }
         m.onFilter = { [weak self] on in if on != self?.filtersSpeakers { self?.toggleEcho() } }
         m.onVoice = { [weak self] action in
@@ -437,8 +439,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if spoken { lastHeard = text }
         // 사용자가 다시 시켰으니 멈춤은 풀린다.
         stoppedByUser = false
-        // 말로 시켰으면 열어 둔 글 칸은 쓸 일이 없다.
-        if spoken { panel.typing(false) }
+        // 들린 말이 있어도 열어 둔 글 칸은 닫지 않는다. 옆 사람의 말에 쓰던 글이 사라지면 안 된다.
         op.watchHeard(text)
         onboarding?.model.heard = text
         probe?.log("들음: \(text)" + sinceVoice + (before.map { " (앞 말 \"\($0)\" 뒤 \(String(format: "%.1f", rest ?? 0))초)" } ?? ""))
@@ -1000,7 +1001,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         add(ears.listening ? "듣기 끄기 (\(Prefs.hotKeyLabel))" : "듣기 켜기 (\(Prefs.hotKeyLabel))", #selector(toggleListening))
         add("답을 소리로 읽기", #selector(toggleSpeaks), on: speaks)
-        add("글로 시키기…", #selector(typeRequest))
+        add("글로 시키기… (\(Prefs.typeKeyLabel))", #selector(typeRequest))
         add("캐릭터 보이기", #selector(togglePanel), on: panel.isVisible)
         menu.addItem(.separator())
         add("설정…", #selector(showSettings))
@@ -1043,13 +1044,31 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func registerHotKey() {
         var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-        InstallEventHandler(GetApplicationEventTarget(), { _, _, context in
+        InstallEventHandler(GetApplicationEventTarget(), { _, event, context in
             guard let context else { return noErr }
             let me = Unmanaged<Controller>.fromOpaque(context).takeUnretainedValue()
-            MainActor.assumeIsolated { me.toggleListening() }
+            var key = EventHotKeyID()
+            GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil, MemoryLayout<EventHotKeyID>.size, nil, &key)
+            let which = key.id
+            MainActor.assumeIsolated { if which == 2 { me.toggleTyping() } else { me.toggleListening() } }
             return noErr
         }, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), nil)
         if !bindHotKey() { show("\(Prefs.hotKeyLabel) 단축키를 다른 앱이 쓰고 있습니다. 설정에서 바꾸거나 메뉴에서 켜 주세요.") }
+        // 글로 시키는 칸의 단축키는 걸리지 않아도 메뉴로 열 수 있어 알리지 않는다.
+        _ = bindTypeKey()
+    }
+
+    /// 글로 시키는 칸을 여는 단축키. 다른 앱이 쓰고 있으면 false.
+    private func bindTypeKey() -> Bool {
+        if let typeKey { UnregisterEventHotKey(typeKey) }
+        typeKey = nil
+        let k = Prefs.typeKey
+        return RegisterEventHotKey(UInt32(k.code), UInt32(k.mods), EventHotKeyID(signature: 0x5650_494C, id: 2), GetApplicationEventTarget(), 0, &typeKey) == noErr
+    }
+
+    /// 단축키로 글 칸을 열고 닫는다. 닫아도 쓰던 글은 남는다.
+    private func toggleTyping() {
+        if model.typing { panel.typing(false) } else { typeRequest() }
     }
 
     /// 설정에서 고른 조합으로 단축키를 건다. 다른 앱이 쓰고 있으면 false.
