@@ -255,7 +255,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if TokenStore.load() != nil { m?.link = .connected }
         }
         m.onListen = { [weak self] in
-            guard let self, !self.ears.listening else { return }
+            guard let self, !self.ears.listening, !self.ears.starting else { return }
             self.toggleListening()
         }
         m.onRestart = {
@@ -399,7 +399,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func enroll(_ on: Bool) {
         voice.enroll(on)
-        if on, voice.enrolling, !ears.listening {
+        // 사용자가 이미 켜는 중이면 건드리지 않는다. 끝날 때 끄지도 않는다.
+        if on, voice.enrolling, !ears.listening, !ears.starting {
             enrollTurnedOn = true
             toggleListening()
         } else if !on {
@@ -917,7 +918,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // 점검 실행: 주변 소리가 시험에 섞이지 않게 듣지 않고 돌릴 수 있다. 시킬 말은 --do 와 LIPSYNC_PROBE_THEN 으로만 들어온다.
         if probe != nil, ProcessInfo.processInfo.environment["LIPSYNC_PROBE_DEAF"] != nil, !ears.listening { return }
         Task {
-            if ears.listening {
+            if ears.listening || ears.starting {
+                // 켜는 중이면 다 켜진 뒤에 꺼진다.
                 await ears.stop()
                 if !busy { await op.eyes.stop() }
                 model.heard = ""
@@ -925,7 +927,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 do {
                     ears.wantsEchoCancelling = filtersSpeakers
                     try await ears.start()
-                    _ = try await op.observe()
+                    // 켜는 중에 다시 눌러 그만둔 경우에는 화면을 보지 않는다.
+                    if ears.listening { _ = try await op.observe() }
                 } catch { show(error.localizedDescription, fix: (error as? Failure)?.fix) }
             }
             refresh(speaking: false)

@@ -13,7 +13,9 @@ final class Ears {
     var muted = false { didSet { feeder?.muted = muted } }
     private(set) var listening = false
     /// start() 가 마이크와 받아쓰기를 여는 중이다. 모델을 내려받으면 오래 걸릴 수 있다.
-    private var starting = false
+    private(set) var starting = false
+    /// 켜는 중에 끄라는 말이 들어왔다. 다 켜지면 바로 끈다.
+    private var cancelled = false
     /// 상태 바의 파형.
     let wave = Wave()
 
@@ -42,6 +44,7 @@ final class Ears {
         // 그 예외가 난 직후 MainActor.assumeIsolated 를 부르는 곳에서 앱이 죽었다.
         guard !listening, !starting else { return }
         starting = true
+        cancelled = false
         defer { starting = false }
         guard await AVCaptureDevice.requestAccess(for: .audio) else {
             throw Failure("마이크 권한이 꺼져 있습니다. 시스템 설정의 마이크 목록에서 Lipsync 를 켜 주세요.", fix: .mic)
@@ -60,6 +63,11 @@ final class Ears {
             throw error
         }
         listening = true
+        // 켜는 동안 들어온 끄기를 버리면 마이크가 켜진 채 남는다.
+        if cancelled {
+            starting = false
+            await stop()
+        }
     }
 
     /// 이 맥의 스피커로 나가는 소리를 마이크 입력에서 뺀다. 지원하지 않는 장치면 그냥 듣는다.
@@ -79,6 +87,7 @@ final class Ears {
     }
 
     func stop() async {
+        if starting { cancelled = true; return }
         guard listening else { return }
         listening = false
         engine.inputNode.removeTap(onBus: 0)

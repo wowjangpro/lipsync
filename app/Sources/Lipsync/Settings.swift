@@ -384,7 +384,8 @@ struct SettingsView: View {
             }
         }
         .frame(width: 720, height: 700)
-        .scrollDisabled(true)
+        // 듣기와 말하기 탭은 넘긴 말 목록이 길어지면 창보다 커져 아래가 잘린다. 이 탭만 스크롤을 둔다.
+        .scrollDisabled(model.tab != 2)
         .tint(accent)
         .sheet(isPresented: $model.loggingIn) { login }
         .sheet(isPresented: Binding(get: { model.listing != nil }, set: { if !$0 { model.listing = nil } })) { listing }
