@@ -431,7 +431,7 @@ function onUser(text: string, screen: Screen, fromApp: boolean, follow?: Follow,
   // 마이크로 들은 말은 비서에게 넘기기 전에 듣는 담당이 가린다. 멈추라는 말은 기다리지 않고 바로 넘긴다.
   if (gate === 'ask' && !fromApp && !halted && uid !== undefined && listener.enabled) {
     judging++
-    const heard = {
+    const heard: listener.Heard = {
       text,
       working: unanswered > 0,
       doing: saids.join(' / ') || (todos.keeping()?.what ?? ''),
@@ -452,7 +452,7 @@ function onUser(text: string, screen: Screen, fromApp: boolean, follow?: Follow,
       if (verdict === true) {
         // 앱이 하던 조작을 멈추고 이 말을 기다리게, 비서에게 넘기기 전에 먼저 알린다.
         console.error(`들은 말 ${uid}: 받아들임`)
-        send({ t: 'heard', uid, heeded: true })
+        send({ t: 'heard', uid, heeded: true, ...(heard.voice && { voice: heard.voice }) })
       }
       onUser(text, screen, fromApp, follow, halted, uid, verdict ? 'heeded' : 'none', voices)
     })
