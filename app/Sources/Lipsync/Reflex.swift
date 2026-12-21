@@ -98,6 +98,9 @@ final class Reflex: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
     /// 끝났으면 그 까닭.
     var ended: String? { queue.sync { ending } }
 
+    /// 주면 이 프로그램들의 창만 찍는다. 옆에 떠 있는 다른 프로그램의 창이 기록 그림에 들어가지 않는다.
+    var only: Set<pid_t>?
+
     func start() async throws {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
         guard let target = content.displays.first(where: { $0.displayID == display.id }) else {
@@ -113,7 +116,9 @@ final class Reflex: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
         config.queueDepth = 3
         config.showsCursor = false
         config.pixelFormat = kCVPixelFormatType_32BGRA
-        let s = SCStream(filter: SCContentFilter(display: target, excludingApplications: me, exceptingWindows: []), configuration: config, delegate: self)
+        let filter = only.map { pids in SCContentFilter(display: target, including: content.applications.filter { pids.contains($0.processID) }, exceptingWindows: []) }
+            ?? SCContentFilter(display: target, excludingApplications: me, exceptingWindows: [])
+        let s = SCStream(filter: filter, configuration: config, delegate: self)
         try s.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
         try await s.startCapture()
         stream = s

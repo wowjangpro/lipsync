@@ -50,6 +50,43 @@ final class Eyes {
     private var current: Lens?
     private(set) var hidden = Hidden()
 
+    /// 그림에 남길 프로그램들. nil 을 주면 가리지 않고 모니터에 보이는 대로 찍는다.
+    /// 일하는 프로그램이 아닌 창은 그림에서 회색으로 덮어, 사용자가 옆에 띄워 둔 것이 밖으로 나가지 않게 한다.
+    var focus: () -> Set<pid_t>? = { nil }
+    /// 일하는 프로그램이 아니어도 그림에 남기는 것. 메뉴 막대와 Dock, 시스템이 띄우는 확인 창이다. 알림 배너는 넣지 않는다.
+    static let chrome: Set<String> = [
+        "com.apple.dock", "com.apple.Spotlight", "com.apple.systemuiserver", "com.apple.controlcenter", "com.apple.WindowManager",
+        "com.apple.loginwindow", "com.apple.SecurityAgent", "com.apple.coreservices.uiagent", "com.apple.UserNotificationCenter",
+        "com.apple.accessibility.universalAccessAuthWarn", "com.apple.TextInputMenuAgent", "com.apple.TextInputSwitcher",
+    ]
+
+    /// 이 모니터에 걸친 창들을 뒤에 있는 것부터, 그림에 남길지와 함께 준다.
+    private func patches(_ d: Display, _ only: Set<pid_t>) -> [Lens.Patch] {
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+        // 0: 덮는다, 1: 남긴다, 2: 찍을 때 이미 빠진 창이라 손대지 않는다.
+        var known: [pid_t: Int] = [:]
+        return list.reversed().compactMap { w in
+            guard let pid = w[kCGWindowOwnerPID as String] as? pid_t, pid != getpid(),
+                  let layer = w[kCGWindowLayer as String] as? Int, layer >= 0,
+                  (w[kCGWindowAlpha as String] as? Double ?? 1) > 0.05,
+                  let b = w[kCGWindowBounds as String] as? NSDictionary, let f = CGRect(dictionaryRepresentation: b),
+                  f.intersects(d.bounds) else { return nil }
+            if hidden.windows.contains(w[kCGWindowNumber as String] as? CGWindowID ?? 0) { return nil }
+            if known[pid] == nil {
+                let bundle = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier
+                if let bundle, hidden.bundles.contains(bundle) { known[pid] = 2 }
+                else if only.contains(pid) || bundle.map(Self.chrome.contains) == true { known[pid] = 1 }
+                else { known[pid] = bundle == nil && (w[kCGWindowOwnerName as String] as? String) == "Window Server" ? 1 : 0 }
+            }
+            switch known[pid] {
+            case 1: return Lens.Patch(frame: f, show: true)
+            // 다른 프로그램이 화면 위에 띄운 투명한 덮개는 화면 전체를 차지하기도 한다. 보통 창만 덮는다.
+            case 0 where layer == 0: return Lens.Patch(frame: f, show: false)
+            default: return nil
+            }
+        }
+    }
+
     func hide(_ h: Hidden) async {
         guard h != hidden else { return }
         hidden = h
@@ -60,7 +97,7 @@ final class Eyes {
         let l = lens(display)
         // 창 하나만 가릴 때는 뺄 창을 미리 정해 두므로, 그 뒤에 새로 뜬 창이 있으면 다시 정한다.
         if !hidden.windows.isEmpty, l.running, !Self.onScreen(hidden).isSubset(of: l.excluded) { await l.stop() }
-        return Shot(image: try await l.picture(region: region), display: display)
+        return Shot(image: try await l.picture(region: region, patches: focus().map { patches(display, $0) }), display: display)
     }
 
     /// 지금 화면에 있는 창 가운데 그림에서 빼야 하는 것.
@@ -112,6 +149,8 @@ final class Eyes {
 
 /// 모니터 하나를 계속 지켜보며 최신 장면을 들고 있는다. 화면이 바뀔 때만 새 장면이 온다.
 final class Lens: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
+    /// 화면 좌표로 적은 창 하나의 자리와, 그 자리를 그림에 남길지.
+    struct Patch: Sendable { let frame: CGRect; let show: Bool }
     let display: Display
     let hidden: Eyes.Hidden
     /// 창을 하나씩 골라 뺐을 때, 뺀 창들.
@@ -191,7 +230,8 @@ final class Lens: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendabl
     }
 
     /// 현재 화면. region 은 전체 화면 이미지의 픽셀 기준이며, 주면 그 부분을 원본 해상도로 자른다.
-    func picture(region: CGRect?) async throws -> CGImage {
+    /// patches 를 주면 회색 바탕에서 시작해 뒤 창부터 차례로, 남길 창은 찍힌 그대로 올리고 가릴 창은 회색으로 덮는다.
+    func picture(region: CGRect?, patches: [Patch]? = nil) async throws -> CGImage {
         if !running { try await start() }
         let deadline = Date().addingTimeInterval(2)
         while queue.sync(execute: { latest == nil }) {
@@ -202,6 +242,18 @@ final class Lens: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendabl
             guard let latest else { throw Failure("화면이 없습니다.") }
             var picture = CIImage(cvPixelBuffer: latest)
             let full = picture.extent
+            if let patches {
+                let k = full.width / display.bounds.width
+                let gray = CIImage(color: CIColor(red: 0.36, green: 0.36, blue: 0.38)).cropped(to: full)
+                var shown = gray
+                for p in patches {
+                    let r = CGRect(x: (p.frame.minX - display.bounds.minX) * k, y: full.height - (p.frame.maxY - display.bounds.minY) * k,
+                                   width: p.frame.width * k, height: p.frame.height * k).intersection(full)
+                    guard !r.isNull, r.width >= 1, r.height >= 1 else { continue }
+                    shown = (p.show ? picture : gray).cropped(to: r).composited(over: shown)
+                }
+                picture = shown
+            }
             let toSource = max(full.width, full.height) / Display.imageSide
             if let region {
                 let r = CGRect(x: region.minX * toSource, y: full.height - region.maxY * toSource,

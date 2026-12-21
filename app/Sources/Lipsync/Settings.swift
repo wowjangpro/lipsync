@@ -25,6 +25,11 @@ enum Prefs {
         get { d.object(forKey: "awaySec") as? Double ?? 30 }
         set { d.set(newValue, forKey: "awaySec") }
     }
+    /// 화면 그림에 일하는 프로그램의 창만 남기고 다른 프로그램의 창은 가릴지.
+    static var workAppOnly: Bool {
+        get { ProcessInfo.processInfo.environment["LIPSYNC_FOCUS"].map { $0 != "off" } ?? (d.object(forKey: "workAppOnly") as? Bool ?? true) }
+        set { d.set(newValue, forKey: "workAppOnly") }
+    }
     /// 듣기를 켜고 끄는 단축키. 조합 글쇠는 Carbon 값이다.
     static var hotKey: (code: Int, mods: Int) {
         get { (d.object(forKey: "hotKeyCode") as? Int ?? kVK_Space, d.object(forKey: "hotKeyMods") as? Int ?? (controlKey | optionKey)) }
@@ -47,6 +52,7 @@ enum Prefs {
 
 @MainActor
 final class SettingsModel: ObservableObject {
+    @Published var workAppOnly = Prefs.workAppOnly
     struct Choice: Identifiable, Equatable { let value: String, name: String, about: String, efforts: [String]; var id: String { value } }
     struct Plan: Identifiable { let id: Int, what: String, when: String }
     struct Veil: Identifiable { let key: String, name: String, whole: Bool; var id: String { key + (whole ? "a" : "w") } }
@@ -514,6 +520,10 @@ struct SettingsView: View {
                         }
                     }
                 }
+            }
+            Section("화면에서 보는 범위") {
+                Toggle("일하는 프로그램의 창만 보기", isOn: Binding(get: { model.workAppOnly }, set: { model.workAppOnly = $0; Prefs.workAppOnly = $0 }))
+                hint("Claude 에게 보내는 화면 그림에서 다른 프로그램의 창을 회색으로 가리고, 다른 모니터는 프로그램 이름만 알립니다. 끄면 모니터에 보이는 것이 모두 그림에 들어갑니다.")
             }
             Section("보지 않게 가려 둔 것") {
                 if model.veils.isEmpty { empty("없습니다. \"이 창은 보지 마\"라고 말하면 여기에 생깁니다.") }
