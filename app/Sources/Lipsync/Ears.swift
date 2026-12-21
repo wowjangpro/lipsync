@@ -36,6 +36,10 @@ final class Ears {
     var lastVoice: Date { feeder?.lastVoice ?? .distantPast }
     /// 방금 넘긴 말의 소리(16kHz). 누구 목소리인지 가리는 데 쓴다.
     private(set) var lastClip: [Float] = []
+    /// 방금 넘긴 말을 나눈 조각 하나. 글과, lastClip 안에서 그 조각의 소리가 놓인 자리(표본).
+    struct Piece { let text: String; let from: Int; let to: Int }
+    /// 방금 넘긴 말의 조각들. 한 덩어리 안에서 목소리가 바뀌었는지 보는 데 쓴다. 나눌 수 없었으면 비어 있다.
+    private(set) var lastPieces: [Piece] = []
     /// 방금까지 들어온 소리(16kHz). 말이 끝나기 전에 누구 목소리인지 미리 가리는 데 쓴다.
     func recent(_ seconds: Double) -> [Float] { feeder?.clip(from: Date().addingTimeInterval(-seconds), to: Date()) ?? [] }
 

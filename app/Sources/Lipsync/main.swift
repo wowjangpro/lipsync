@@ -88,6 +88,103 @@ if let path = value("--transcribe") {
         exit(0)
     }
     RunLoop.main.run()
+} else if arguments.first == "--mix-check", arguments.count >= 3 {
+    // 점검: 한 덩어리 안에서 목소리가 바뀌는 소리 파일을 마이크처럼 흘려 넣어, 조각과 조각별 판정, 두뇌로 넘어갈 글, 늘어난 시간을 적는다.
+    // 인자: 상태(locked, boss, none), 기준 파일들, "--", 시험 파일들. 시험 파일 이름 끝에 "+"를 붙이면 그 말이 받아들여진 것으로 알린다.
+    Task { @MainActor in
+        guard let guides = ProcessInfo.processInfo.environment["LIPSYNC_GUIDES"], !guides.isEmpty else {
+            // 주지 않으면 사용자의 목소리 설정을 덮어쓴다.
+            print("LIPSYNC_GUIDES 로 시험용 폴더를 줘야 함"); exit(1)
+        }
+        func samples(_ path: String) throws -> [Float] {
+            let f = try AVAudioFile(forReading: URL(filePath: path))
+            let to = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false)!
+            guard let src = AVAudioPCMBuffer(pcmFormat: f.processingFormat, frameCapacity: AVAudioFrameCount(f.length)),
+                  let dst = AVAudioPCMBuffer(pcmFormat: to, frameCapacity: AVAudioFrameCount(Double(f.length) * 16000 / f.processingFormat.sampleRate) + 1024),
+                  let conv = AVAudioConverter(from: f.processingFormat, to: to) else { return [] }
+            try f.read(into: src)
+            var fed = false
+            conv.convert(to: dst, error: nil) { _, status in
+                if fed { status.pointee = .endOfStream; return nil }
+                fed = true; status.pointee = .haveData; return src
+            }
+            return Array(UnsafeBufferPointer(start: dst.floatChannelData![0], count: Int(dst.frameLength)))
+        }
+        let state = arguments[1]
+        let rest = Array(arguments.dropFirst(2))
+        let split = rest.firstIndex(of: "--") ?? rest.count
+        let refs = Array(rest[..<split]), tests = Array(rest[min(split + 1, rest.count)...])
+        guard ["locked", "boss", "none"].contains(state), !tests.isEmpty else { print("상태는 locked, boss, none 가운데 하나, 시험 파일은 \"--\" 뒤에"); exit(1) }
+        let voice = Voice()
+        voice.onLog = { print("    목소리: \($0)") }
+        voice.start()
+        for _ in 0..<600 where !voice.summary.ready { try? await Task.sleep(for: .milliseconds(100)) }
+        guard voice.summary.ready else { print("목소리 구분 모델 준비 안 됨"); exit(1) }
+        var uid = 0
+        // 일이 시작됐는지. 받아들여진 말이 있은 뒤의 말은 일하는 중에 들린 것으로 넣는다.
+        var working = false
+        do {
+            switch state {
+            case "locked":
+                guard refs.count >= 3 else { print("locked 는 기준 파일 셋이 필요함"); exit(1) }
+                voice.enroll(true)
+                for f in refs.prefix(3) { _ = voice.enroll(try samples(f)) }
+                guard voice.summary.mode == "locked" else { print("등록 실패: \(voice.summary.enrollNote)"); exit(1) }
+            case "boss":
+                guard let f = refs.first else { print("boss 는 기준 파일 하나가 필요함"); exit(1) }
+                // 쉬는 중의 말로 넣고 받아들여졌다고 알려 일을 시킨 목소리를 세운다.
+                let ok = voice.accepts(try samples(f), text: "시험")
+                uid += 1
+                voice.mark(uid)
+                voice.verdict(uid, heeded: true)
+                working = true
+                print("기준 세우기 \(URL(filePath: f).lastPathComponent): 넘김 \(ok)")
+            default: break
+            }
+            print("상태 \(state) (\(voice.summary.mode)), 조각 설정 \(ProcessInfo.processInfo.environment["LIPSYNC_VOICE_PIECES"] ?? "켬")")
+            let ears = Ears()
+            for name in tests {
+                let heed = name.hasSuffix("+")
+                let path = heed ? String(name.dropLast()) : name
+                print("\n== \(URL(filePath: path).lastPathComponent)\(heed ? " (받아들임 알림)" : "")")
+                ears.onUtterance = { text, _ in
+                    let late = Date().timeIntervalSince(ears.lastVoice)
+                    let clip = ears.lastClip
+                    print(String(format: "  한 마디 (소리 끝난 뒤 %.2f초, 소리 %.2f초): %@", late, Double(clip.count) / 16000, text))
+                    for p in ears.lastPieces {
+                        print(String(format: "    조각 %.2f~%.2f초: %@", Double(p.from) / 16000, Double(p.to) / 16000, p.text))
+                    }
+                    let began = Date()
+                    let ok = voice.accepts(clip, text: text, working: working, pieces: ears.lastPieces)
+                    let took = Date().timeIntervalSince(began) * 1000
+                    for p in voice.heardParts {
+                        print(String(format: "    판정 %@ (말소리 %.1f초, 거리 %@): %@", p.label, p.seconds, p.distance.map { String(format: "%.2f", $0) } ?? "-", p.text))
+                    }
+                    let t = voice.heardTally
+                    print(String(format: "    통짜 거리 %@, 추출 통짜 %d번 조각 %d번, accepts %.0fms 가운데 조각 분석 %.0fms", t.whole.map { String(format: "%.2f", $0) } ?? "-", t.wholes, t.parts, took, t.ms))
+                    print("    넘김 \(ok), 섞임 \(voice.heardMixed)")
+                    print("    표기: \(voice.heardNote ?? "없음")")
+                    print("    두뇌로 넘어갈 글: \(ok ? text + (voice.heardNote.map { "\n      voices: " + $0 } ?? "") : "(넘기지 않음)")")
+                    guard ok else { return }
+                    uid += 1
+                    voice.mark(uid)
+                    if heed {
+                        voice.verdict(uid, heeded: true)
+                        if state != "locked" { working = true }
+                    }
+                }
+                try await ears.play(file: URL(filePath: path))
+            }
+        } catch { print("실패: \(error.localizedDescription)"); exit(1) }
+        // 끝난 뒤 저장된 목소리 상태. 벡터 값은 찍지 않는다.
+        let file = URL(filePath: guides).appending(path: "voice.json")
+        if let d = try? Data(contentsOf: file), let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
+            let groups = (j["groups"] as? [[String: Any]] ?? []).map { "들음 \($0["heard"] ?? 0) 시킴 \($0["asked"] ?? 0)" }
+            print("\n저장된 상태: \(j["mode"] ?? "?"), 주인 \(j["owner"] == nil ? "없음" : "있음"), 무리 \(groups.count)가지 [\(groups.joined(separator: " / "))]")
+        } else { print("\n저장된 상태: 파일 없음") }
+        exit(0)
+    }
+    RunLoop.main.run()
 } else if let path = value("--mic-test") {
     // 소리 파일을 스피커로 틀고, 마이크에 얼마나 남는지 소리 제거 전후로 비교한다. 녹음은 남기지 않는다.
     Task { @MainActor in
