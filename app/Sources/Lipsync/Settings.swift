@@ -30,6 +30,11 @@ enum Prefs {
         get { ProcessInfo.processInfo.environment["LIPSYNC_FOCUS"].map { $0 != "off" } ?? (d.object(forKey: "workAppOnly") as? Bool ?? true) }
         set { d.set(newValue, forKey: "workAppOnly") }
     }
+    /// 비서가 명령이나 코드를 실행하는 길(터미널, 스크립트 편집기, 코드 편집기, 개발자 도구)을 막을지.
+    static var noCode: Bool {
+        get { ProcessInfo.processInfo.environment["LIPSYNC_NOCODE"].map { $0 != "off" } ?? (d.object(forKey: "noCode") as? Bool ?? true) }
+        set { d.set(newValue, forKey: "noCode") }
+    }
     /// 듣기를 켜고 끄는 단축키. 조합 글쇠는 Carbon 값이다.
     static var hotKey: (code: Int, mods: Int) {
         get { (d.object(forKey: "hotKeyCode") as? Int ?? kVK_Space, d.object(forKey: "hotKeyMods") as? Int ?? (controlKey | optionKey)) }
@@ -53,6 +58,7 @@ enum Prefs {
 @MainActor
 final class SettingsModel: ObservableObject {
     @Published var workAppOnly = Prefs.workAppOnly
+    @Published var noCode = Prefs.noCode
     struct Choice: Identifiable, Equatable { let value: String, name: String, about: String, efforts: [String]; var id: String { value } }
     struct Plan: Identifiable { let id: Int, what: String, when: String }
     struct Veil: Identifiable { let key: String, name: String, whole: Bool; var id: String { key + (whole ? "a" : "w") } }
@@ -524,6 +530,10 @@ struct SettingsView: View {
             Section("화면에서 보는 범위") {
                 Toggle("일하는 프로그램의 창만 보기", isOn: Binding(get: { model.workAppOnly }, set: { model.workAppOnly = $0; Prefs.workAppOnly = $0 }))
                 hint("Claude 에게 보내는 화면 그림에서 다른 프로그램의 창을 회색으로 가리고, 다른 모니터는 프로그램 이름만 알립니다. 끄면 모니터에 보이는 것이 모두 그림에 들어갑니다.")
+            }
+            Section("명령과 코드") {
+                Toggle("명령과 코드 실행 막기", isOn: Binding(get: { model.noCode }, set: { model.noCode = $0; Prefs.noCode = $0 }))
+                hint("비서가 터미널, 스크립트 편집기, 코드 편집기, 브라우저의 개발자 도구를 쓰지 못하게 합니다. 승인해도 풀리지 않습니다. 끄면 예전처럼 터미널 명령을 승인받고 실행합니다. 켜는 것은 바로 적용되고, 끄는 것은 앱을 다시 연 뒤부터 적용됩니다.")
             }
             Section("보지 않게 가려 둔 것") {
                 if model.veils.isEmpty { empty("없습니다. \"이 창은 보지 마\"라고 말하면 여기에 생깁니다.") }

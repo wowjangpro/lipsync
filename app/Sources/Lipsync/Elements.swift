@@ -231,6 +231,33 @@ actor Elements {
         return (names, pid, secure)
     }
 
+    /// 그 요소를 품은 웹 영역과 창의 제목(안쪽부터). 개발자 도구처럼 어떤 자리인지가 뜻을 가를 때 쓴다.
+    private static func areas(_ from: AXUIElement?) -> [String] {
+        var out: [String] = []
+        var node = from
+        for _ in 0..<60 {
+            guard let n = node else { break }
+            let role = string(n, kAXRoleAttribute)
+            if role == "AXWebArea" || role == "AXWindow" {
+                let t = string(n, kAXTitleAttribute)
+                if !t.isEmpty { out.append(t) }
+            }
+            if role == "AXWindow" || role == "AXApplication" { break }
+            node = element(n, kAXParentAttribute)
+        }
+        return out
+    }
+
+    func areas(at p: CGPoint) -> [String] {
+        let system = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(system, 0.25)
+        var found: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(system, Float(p.x), Float(p.y), &found) == .success else { return [] }
+        return Self.areas(found)
+    }
+
+    func focusAreas() -> [String] { Self.areas(Self.element(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute)) }
+
     /// 글을 쓰는 칸에 초점이 있는지.
     func focusIsText() -> Bool {
         guard let f = Self.element(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute) else { return false }

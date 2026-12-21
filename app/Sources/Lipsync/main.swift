@@ -270,6 +270,10 @@ if let path = value("--transcribe") {
     let why = switch kind {
     case "click": Guard.forbidden(click: [text], bundle: bundle)
     case "key": Guard.forbidden(key: Set(text.split(separator: "+").map(String.init)), bundle: bundle)
+    // 명령과 코드 실행을 막는 규칙: 넷째 값은 그 자리를 품은 창이나 웹 영역의 제목.
+    case "code-click": Guard.code(click: [text], areas: [arguments[safe: 4] ?? ""], bundle: bundle, count: Int(arguments[safe: 5] ?? "") ?? 1)
+    case "code-key": Guard.code(key: Set(text.split(separator: "+").map(String.init)), areas: [arguments[safe: 4] ?? ""], bundle: bundle)
+    case "code-text": Guard.code(text: text, areas: [arguments[safe: 4] ?? ""], bundle: bundle)
     default: Guard.forbidden(text: text, bundle: bundle)
     }
     print(why.map { "차단: \($0)" } ?? "통과")

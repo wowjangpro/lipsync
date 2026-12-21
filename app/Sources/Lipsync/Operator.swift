@@ -1267,6 +1267,11 @@ final class Operator {
         func refuse(_ why: String?) throws {
             if let why { throw Failure("차단됨: \(why)." + Guard.refusal) }
         }
+        /// 명령과 코드를 돌리는 길은 설정에서 풀기 전에는 승인으로도 열지 않는다.
+        func noCode(_ why: @autoclosure () async -> String?) async throws {
+            guard Prefs.noCode, let why = await why() else { return }
+            throw Failure("차단됨: \(why)." + Guard.noCode)
+        }
         switch s["action"] as? String {
         case "click":
             let right = s["button"] as? String == "right"
@@ -1274,6 +1279,7 @@ final class Operator {
             let under = await elements.hit(p)
             let names = (under?.names ?? []) + writtenNear(s) + [label, s["name"] as? String ?? ""].filter { !$0.isEmpty }
             try refuse(Guard.forbidden(click: names, bundle: bundle(of: under?.pid) ?? front?.bundleIdentifier ?? ""))
+            try await noCode(Guard.code(click: names, areas: await elements.areas(at: p), bundle: bundle(of: under?.pid) ?? front?.bundleIdentifier ?? "", count: Int(number(s["count"]) ?? 1)))
             if let risk = declared ?? (right ? nil : Guard.click(names: names, bundle: front?.bundleIdentifier ?? "")) {
                 try await confirm(risk, said: declared != nil)
                 // 승인을 기다리는 사이 화면이 바뀌었을 수 있다.
@@ -1296,6 +1302,7 @@ final class Operator {
             let item = try await elements.menuItem(pid: app.processIdentifier, path: path)
             guard item.enabled else { throw Failure("'\(item.path)' 메뉴는 지금 쓸 수 없습니다.") }
             try refuse(Guard.forbidden(click: [item.path.components(separatedBy: " > ").last ?? ""], bundle: app.bundleIdentifier ?? ""))
+            try await noCode(Guard.code(click: [item.path.components(separatedBy: " > ").last ?? ""], areas: [], bundle: app.bundleIdentifier ?? ""))
             if let risk = declared ?? Guard.click(names: [item.path.components(separatedBy: " > ").last ?? ""], bundle: app.bundleIdentifier ?? "") {
                 try await confirm(risk, said: declared != nil)
             }
@@ -1306,6 +1313,7 @@ final class Operator {
             let bundle = front?.bundleIdentifier ?? ""
             if await elements.focusIsSecure() { throw Failure("비밀번호 입력란입니다. 사용자가 직접 입력해야 합니다.") }
             try refuse(Guard.forbidden(text: text, bundle: bundle))
+            try await noCode(Guard.code(text: text, areas: await elements.focusAreas(), bundle: bundle))
             if let risk = declared ?? Guard.text(text, bundle: bundle) { try await confirm(risk, said: declared != nil) }
             if !dryRun {
                 try await ready()
@@ -1315,6 +1323,7 @@ final class Operator {
         case "key":
             let combo = Hands.parse(s["keys"] as? String ?? "")
             try refuse(Guard.forbidden(key: Set(combo), bundle: front?.bundleIdentifier ?? ""))
+            try await noCode(Guard.code(key: Set(combo), areas: await elements.focusAreas(), bundle: front?.bundleIdentifier ?? ""))
             if let risk = declared ?? Guard.key(Set(combo), bundle: front?.bundleIdentifier ?? "") { try await confirm(risk, said: declared != nil) }
             if !dryRun { try await ready(); try await hands.press(combo) }
             return "key \(combo.joined(separator: "+"))"
@@ -1546,6 +1555,9 @@ final class Operator {
 
     private func openApp(_ name: String) async throws -> String {
         guard let url = findApp(name) else { throw Failure("'\(name)' 앱을 찾지 못했습니다.") }
+        if Prefs.noCode, Guard.runsCode(Bundle(url: url)?.bundleIdentifier ?? "") {
+            throw Failure("차단됨: 명령이나 코드를 실행하는 프로그램 '\(url.deletingPathExtension().lastPathComponent)' 열기." + Guard.noCode)
+        }
         if dryRun { return "open_app \(url.lastPathComponent)" }
         // 사용자가 방금 직접 쓴 창에서 앞자리를 뺏지 않는다. 손을 뗄 때까지 기다린 뒤 화면을 다시 보게 한다.
         if hands.lastUserPress > seenAt {
