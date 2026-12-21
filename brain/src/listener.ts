@@ -1,5 +1,5 @@
 import { role } from './advisor.ts'
-import { HEED, IGNORE, LISTENER_PROMPT } from './prompt.ts'
+import { HEED, IGNORE, LISTENER_PICK, LISTENER_PROMPT } from './prompt.ts'
 
 /**
  * 듣는 담당. 들린 말이 비서에게 한 말인지를 비서보다 먼저 가린다.
@@ -39,6 +39,8 @@ const ORDER = ['첫째', '둘째', '셋째', '넷째']
 /** 비서에게 한 말이면 true, 아니면 false, 가리지 못했으면 null. */
 export async function judge(h: Heard): Promise<boolean | null> {
   const began = Date.now()
+  // 누가 사용자인지 모르는 채 목소리가 섞인 말일 때만, 어느 목소리의 말이었는지를 함께 답하게 한다.
+  const asksPick = !!h.voices && h.voices.includes(`${ORDER[0]} 목소리`)
   const body = [
     `[비서의 상태] ${h.working ? '일하는 중' : '쉬는 중'}`,
     h.doing && `[비서가 받은 일]\n${h.doing.slice(0, 600)}`,
@@ -46,14 +48,15 @@ export async function judge(h: Heard): Promise<boolean | null> {
     h.lastAnswer && `[비서가 마지막으로 한 답]\n${h.lastAnswer.slice(0, 400)}`,
     h.before && `[바로 앞에 들은 말] "${h.before.text}" (그 말이 끝나고 ${h.before.after.toFixed(1)}초 뒤에 이 말이 시작됐다)`,
     `[들린 말]\n${h.text}${h.voices ? `\n${h.voices}` : ''}`,
+    asksPick && LISTENER_PICK,
   ].filter(Boolean).join('\n\n')
   const answer = await me.ask([{ type: 'text', text: body }], LIMIT_SEC)
   const verdict = answer.includes(HEED) ? true : answer.includes(IGNORE) ? false : null
   // 받아들인 말에 차례 말이 꼭 하나 붙어 있고, 그 말이 표기에 실제로 적혀 있던 것일 때만 지목으로 읽는다.
-  if (h.voices && verdict && !answer.includes(IGNORE)) {
+  if (asksPick && verdict && !answer.includes(IGNORE)) {
     const named = ORDER.filter((w) => answer.includes(w))
-    if (named.length === 1 && h.voices.includes(`${named[0]} 목소리`)) h.voice = ORDER.indexOf(named[0]!) + 1
+    if (named.length === 1 && h.voices!.includes(`${named[0]} 목소리`)) h.voice = ORDER.indexOf(named[0]!) + 1
   }
-  console.error(`듣는 담당: ${verdict === null ? '가리지 못함' : verdict ? '받아들임' : '무시함'} (${((Date.now() - began) / 1000).toFixed(1)}초) "${h.text.slice(0, 40)}"${h.voices ? ` (목소리 표기 있음${h.voice ? `, ${h.voice}번째 목소리를 지목` : ''})` : ''}`)
+  console.error(`듣는 담당: ${verdict === null ? '가리지 못함' : verdict ? '받아들임' : '무시함'} (${((Date.now() - began) / 1000).toFixed(1)}초) "${h.text.slice(0, 40)}"${h.voices ? ` (목소리 표기${h.voice ? `, ${h.voice}번째 목소리를 지목` : ''}: ${h.voices.slice(0, 300)})` : ''}`)
   return verdict
 }
