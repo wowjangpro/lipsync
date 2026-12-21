@@ -290,7 +290,7 @@ export const makeMacServer = () => createSdkMcpServer({
           // 목표를 바꿀지는 비서가 판단한다. 다만 목표는 사용자의 말로만 바뀌므로, 사용자의 말 없이 앱이 시킨 차례에는 바뀌지 않는다.
           else if (now) {
             const turned = !!what && what !== now.what && !work.isRepeat()
-            todos.set(now.id, { ...patch, ...(turned && { what, asked: `${now.asked ?? now.what} ⇒ (목표를 바꾼 말) ${work.lastSaid().split(' / ').pop()}`.slice(-900) }) })
+            todos.set(now.id, { ...patch, ...(turned && { what, asked: `${now.asked ?? now.what} ⇒ (목표를 바꾼 말) ${work.lastSaid().split(' / ').pop()?.split('\n')[0]}`.slice(-900) }) })
           }
           else if (what) todos.add(what, 'keep', { note: progress ?? '', wait: wait_sec ?? 3, asked: work.lastSaid().slice(0, 600), ...(order && { orders: [order] }), ...(aim && { aim }), ...(for_min && { until: Date.now() + for_min * 60_000 }) })
           else throw new Error('처음 시작할 때는 what 이 있어야 한다.')

@@ -281,6 +281,8 @@ final class Ears {
         }
         // 확정되지 않은 채 넘기는 글은 마지막 확정 토막 뒤의 소리다.
         if !tail.isEmpty, let last = spans.last { parts.append((tail, last.to)) }
+        // 인식기가 쓸 수 없는 시각을 주면 자리를 셈할 수 없다.
+        guard parts.allSatisfy({ $0.from.isFinite && abs($0.from) < 1e7 }) else { return [] }
         let clean = { (s: String) in s.trimmingCharacters(in: .whitespacesAndNewlines) }
         guard parts.count > 1, clean(lead + parts.map(\.text).joined()) == text else { return [] }
         // 첫 조각은 덩어리의 처음부터, 마지막 조각은 덩어리의 끝까지다.
