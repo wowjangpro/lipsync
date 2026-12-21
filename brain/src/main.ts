@@ -60,6 +60,8 @@ class Inbox implements AsyncIterable<SDKUserMessage> {
 /** 새 세션에 넘길 최근 일. 비서의 답은 실행 중에만 기억하고 파일에는 남기지 않는다. */
 let recent: (history.Entry & { answer?: string })[] = []
 let saids: string[] = []
+/** 이번 일에서 받은 말 가운데 한 덩어리에 목소리가 섞여 있던 것의 표기. 감독과 계획 담당이 받은 일을 읽을 때만 붙인다. */
+let mixedVoices: string[] = []
 let answers: string[] = []
 let forgetting = false
 let renewSoon = false
@@ -80,6 +82,7 @@ function closeTurn(): string {
   const entry = { at: new Date().toISOString(), said: saids.join(' / '), did: startTurn() }
   const answer = answers.join(' ')
   saids = []
+  mixedVoices = []
   answers = []
   if (forgetting) {
     forgetting = false
@@ -417,11 +420,12 @@ let judging = 0
 /**
  * gate: 마이크로 들은 말이라 듣는 담당이 먼저 가려야 하면 'ask', 이미 비서에게 한 말로 가렸으면 'heeded',
  * 가리지 않았거나 가리지 못해 비서가 직접 가리면 'none'.
+ * voices: 그 말 안에서 목소리가 바뀌었을 때 앱이 붙인, 어느 부분이 누구 목소리인지 적은 한 줄.
  */
-function onUser(text: string, screen: Screen, fromApp: boolean, follow?: Follow, halted = false, uid?: number, gate: 'ask' | 'heeded' | 'none' = 'none') {
+function onUser(text: string, screen: Screen, fromApp: boolean, follow?: Follow, halted = false, uid?: number, gate: 'ask' | 'heeded' | 'none' = 'none', voices?: string) {
   // 인수인계를 쓰는 동안 들어온 말은 새 대화에서 받는다.
   if (handing) {
-    afterHandoff.push(() => onUser(text, screen, fromApp, follow, halted, uid, gate))
+    afterHandoff.push(() => onUser(text, screen, fromApp, follow, halted, uid, gate, voices))
     return
   }
   // 마이크로 들은 말은 비서에게 넘기기 전에 듣는 담당이 가린다. 멈추라는 말은 기다리지 않고 바로 넘긴다.
@@ -434,6 +438,7 @@ function onUser(text: string, screen: Screen, fromApp: boolean, follow?: Follow,
       todos: todos.text(),
       lastAnswer: answers.at(-1) ?? recent.at(-1)?.answer ?? '',
       before: follow && { text: follow.before, after: follow.after },
+      voices,
     }
     void listener.judge(heard).catch(() => null).then((verdict) => {
       judging--
@@ -449,7 +454,7 @@ function onUser(text: string, screen: Screen, fromApp: boolean, follow?: Follow,
         console.error(`들은 말 ${uid}: 받아들임`)
         send({ t: 'heard', uid, heeded: true })
       }
-      onUser(text, screen, fromApp, follow, halted, uid, verdict ? 'heeded' : 'none')
+      onUser(text, screen, fromApp, follow, halted, uid, verdict ? 'heeded' : 'none', voices)
     })
     return
   }
@@ -462,7 +467,7 @@ function onUser(text: string, screen: Screen, fromApp: boolean, follow?: Follow,
     session.interrupt().catch((e) => console.error('중단 실패:', e))
   }
   if (halting) {
-    afterHalt.push(() => onUser(text, screen, fromApp, follow, halted, uid, gate))
+    afterHalt.push(() => onUser(text, screen, fromApp, follow, halted, uid, gate, voices))
     return
   }
   send({ t: 'busy' })
@@ -495,11 +500,15 @@ function onUser(text: string, screen: Screen, fromApp: boolean, follow?: Follow,
   // 하던 일 도중의 말은 대꾸 없이 일만 이어 가면 받아들였는지 알 수 없다.
   const aside = gate === 'heeded' ? '\n(듣는 담당이 당신에게 한 말로 가렸다.)' : during && !fromApp && !halted ? `\n(당신에게 한 말이 아니면 ${IGNORE}, 당신에게 한 말이면 ${HEED} 이라고 먼저 한 번 쓴다. 그러고 나서 하던 일을 잇거나 그 말대로 한다.)` : ''
   const gap = !fromApp && follow ? `\n(바로 앞에 들은 말: "${follow.before}". 그 말이 끝나고 ${follow.after.toFixed(1)}초 뒤에 이 말이 시작됐다.)` : ''
-  const body = `${carryOver}${done}${known}${have}${lessons}${saved}${plan}[지금] ${new Date().toLocaleString('sv-SE')}\n\n[${label}]\n${text}${gap}${aside}\n\n[현재 화면]\n${screen.text}`
+  // 한 덩어리 안에서 목소리가 바뀌었으면 어느 부분이 누구 목소리인지를 말 바로 아래에 둔다.
+  const heardAs = voices && !fromApp ? `\n${voices}` : ''
+  const body = `${carryOver}${done}${known}${have}${lessons}${saved}${plan}[지금] ${new Date().toLocaleString('sv-SE')}\n\n[${label}]\n${text}${heardAs}${gap}${aside}\n\n[현재 화면]\n${screen.text}`
   carryOver = ''
   const repeat = text.startsWith(KEEP_MARK)
   if (!repeat) saids.push(fromApp ? text.split('\n')[0]!.slice(0, 360) : text)
-  work.begin(repeat ? `(앱이 시킨 다음 차례) 계속하는 일: ${todos.keeping()?.what ?? ''}` : saids.join(' / '), app, repeat)
+  if (heardAs) mixedVoices.push(voices!)
+  // 받은 말 자체에는 표기를 넣지 않는다. 할 일 목록과 지난 일 기록에 남는 글이다.
+  work.begin(repeat ? `(앱이 시킨 다음 차례) 계속하는 일: ${todos.keeping()?.what ?? ''}` : saids.join(' / ') + mixedVoices.map((v) => `\n${v}`).join(''), app, repeat)
   inbox.push({
     type: 'user',
     parent_tool_use_id: null,
@@ -535,7 +544,7 @@ advisor.warm()
 listener.warm()
 listen((m) => {
   switch (m.t) {
-    case 'user': return onUser(m.text, m.screen, m.fromApp === true, m.follow, m.halted === true, m.uid, m.spoken === true ? 'ask' : 'none')
+    case 'user': return onUser(m.text, m.screen, m.fromApp === true, m.follow, m.halted === true, m.uid, m.spoken === true ? 'ask' : 'none', typeof m.voices === 'string' && m.voices ? m.voices : undefined)
     case 'judge':
       void work.approval(m.what, m.text).then((ok) => send({ t: 'judged', ok, text: m.text }), () => send({ t: 'judged', ok: null, text: m.text }))
       return

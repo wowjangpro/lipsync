@@ -11,8 +11,11 @@ export interface Place { app: string; window: string; document: string }
 export interface Follow { before: string; after: number }
 
 export type FromApp =
-  /** spoken 은 마이크로 들은 말이다. 글로 입력한 말과 달리 비서에게 한 말이 아닐 수 있다. */
-  | { t: 'user'; text: string; screen: Screen; fromApp?: boolean; follow?: Follow; halted?: boolean; uid?: number; spoken?: boolean }
+  /**
+   * spoken 은 마이크로 들은 말이다. 글로 입력한 말과 달리 비서에게 한 말이 아닐 수 있다.
+   * voices 는 그 말 한 덩어리 안에서 목소리가 바뀌었을 때만 온다. 어느 부분이 누구 목소리로 들렸는지 앱이 소리로 재어 적은 한 줄이다.
+   */
+  | { t: 'user'; text: string; screen: Screen; fromApp?: boolean; follow?: Follow; halted?: boolean; uid?: number; spoken?: boolean; voices?: string }
   | { t: 'judge'; text: string; what: string }
   | { t: 'result'; id: number; text: string; image?: string; film?: string; error?: boolean; place?: Place }
   | { t: 'forget' }

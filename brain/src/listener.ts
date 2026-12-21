@@ -27,6 +27,8 @@ export interface Heard {
   lastAnswer: string
   /** 바로 앞에 들은 말과 그 말이 끝난 뒤 지난 초. */
   before?: { text: string; after: number }
+  /** 들린 말 안에서 목소리가 바뀌었을 때, 어느 부분이 누구 목소리인지 앱이 적은 한 줄. */
+  voices?: string
 }
 
 /** 비서에게 한 말이면 true, 아니면 false, 가리지 못했으면 null. */
@@ -38,10 +40,10 @@ export async function judge(h: Heard): Promise<boolean | null> {
     h.todos && `[할 일 목록]\n${h.todos.slice(0, 600)}`,
     h.lastAnswer && `[비서가 마지막으로 한 답]\n${h.lastAnswer.slice(0, 400)}`,
     h.before && `[바로 앞에 들은 말] "${h.before.text}" (그 말이 끝나고 ${h.before.after.toFixed(1)}초 뒤에 이 말이 시작됐다)`,
-    `[들린 말]\n${h.text}`,
+    `[들린 말]\n${h.text}${h.voices ? `\n${h.voices}` : ''}`,
   ].filter(Boolean).join('\n\n')
   const answer = await me.ask([{ type: 'text', text: body }], LIMIT_SEC)
   const verdict = answer.includes(HEED) ? true : answer.includes(IGNORE) ? false : null
-  console.error(`듣는 담당: ${verdict === null ? '가리지 못함' : verdict ? '받아들임' : '무시함'} (${((Date.now() - began) / 1000).toFixed(1)}초) "${h.text.slice(0, 40)}"`)
+  console.error(`듣는 담당: ${verdict === null ? '가리지 못함' : verdict ? '받아들임' : '무시함'} (${((Date.now() - began) / 1000).toFixed(1)}초) "${h.text.slice(0, 40)}"${h.voices ? ' (목소리 표기 있음)' : ''}`)
   return verdict
 }
