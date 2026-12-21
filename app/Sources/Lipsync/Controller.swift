@@ -521,7 +521,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 var screen: [String: Any] = ["text": o.text]
                 screen["image"] = o.image
                 brain.user(text, screen: screen, fromApp: fromApp, before: before, rest: rest, halted: halted, uid: fromApp ? nil : uid, spoken: gated, voices: voices)
-                probe?.log("Claude 에 보냄" + sinceVoice)
+                probe?.log("Claude 에 보냄" + sinceVoice + (voices.map { " 목소리 표기: \($0)" } ?? ""))
             } catch {
                 show(error.localizedDescription)
                 setBusy(false)
@@ -613,7 +613,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             dues[id]?.cancel()
             dues[id] = nil
         case .heard(let uid, let heeded, let picked):
-            probe?.log("들은 말 \(uid): " + (heeded ? "받아들임" : "무시함"))
+            probe?.log("들은 말 \(uid): " + (heeded ? "받아들임" : "무시함") + (picked.map { " (\($0)번째 목소리를 지목)" } ?? ""))
             // 일하는 중에 들린 말은 비서에게 한 말로 가려졌을 때에만 알약에 잠깐 적는다.
             if let said = unjudged.removeValue(forKey: uid), heeded {
                 op.voiceCount += 1

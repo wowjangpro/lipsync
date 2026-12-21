@@ -486,6 +486,7 @@ final class Voice {
     func verdict(_ uid: Int, heeded: Bool, picked: Int? = nil) {
         if var said = awaiting.removeValue(forKey: uid), heeded, state.mode == "learning" {
             // 두뇌가 지목한 목소리가 있으면 그것을 이 말의 목소리로 삼는다. 짧은 조각의 특징은 약해서 바로 기준으로 삼지 않고 씨앗으로만 쓴다.
+            // 지금 값으로는 목록에 드는 조각이 모두 pairStrong 이상이라 짧은 쪽은 돌지 않는다. pairShortest 를 낮췄을 때만 돈다.
             var pointed = false
             if boss == nil, let picked, said.voices.indices.contains(picked - 1) {
                 let one = said.voices[picked - 1]
@@ -508,8 +509,7 @@ final class Voice {
                         onLog("일을 시작한 목소리와 달라 일을 시킨 목소리로 삼지 않음")
                     } else {
                         boss = print
-                        // 일을 시작한 말도 이름을 부른 말도 아니면 옆 사람 것일 수 있다. 이름을 부른 목소리가 나오면 그쪽으로 바꾼다.
-                        // 두뇌가 지목해서 선 기준은 틀렸을 수 있다. 이름을 부른 목소리가 나오면 그쪽으로 바꾼다.
+                        // 일을 시작한 말도 이름을 부른 말도 아니면 옆 사람 것일 수 있고, 두뇌가 지목해서 선 기준도 틀렸을 수 있다. 이름을 부른 목소리가 나오면 그쪽으로 바꾼다.
                         bossSoft = pointed || (!said.idle && !said.named)
                         openStart = false
                         seeds = []
