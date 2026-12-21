@@ -256,7 +256,7 @@ final class Voice {
             guard kinds.contains(.voice(2)) else { return false }
         }
         heardMixed = true
-        heardNote = Self.note(parts, known: base != nil)
+        heardNote = Self.note(parts, known: base != nil, locked: locked)
         // 누가 사용자인지 모르는 채로 섞였으면 어느 조각도 기준으로 삼지 않는다. 무리에도 넣지 않는다.
         guard let base else {
             onLog("한 덩어리에 목소리가 섞여 있어 이 말로는 목소리를 익히지 않음")
@@ -316,7 +316,7 @@ final class Voice {
     }
 
     /// 두뇌에 넘길 한 줄. 글은 자르지 않고, 어느 부분이 누구 목소리로 들렸는지만 적는다.
-    private static func note(_ parts: [Part], known: Bool) -> String {
+    private static func note(_ parts: [Part], known: Bool, locked: Bool) -> String {
         // 이웃한 같은 이름표는 하나로 합쳐 적는다.
         var runs: [Part] = []
         for p in parts {
@@ -328,7 +328,10 @@ final class Voice {
         let told = runs.map { String(format: "\"%@\" %.1f초: %@", $0.text.trimmingCharacters(in: .whitespacesAndNewlines), $0.seconds, $0.label) }
         // 두뇌는 받은 말들을 " / "로 이어 둔다. 그 표시와 헷갈리지 않게 쉼표로 잇는다.
         return "(이 말은 한 덩어리로 들렸지만 소리로 재 보니 중간에 목소리가 바뀌었다. " + told.joined(separator: ", ")
-            + (known ? "" : ". 어느 쪽이 사용자인지는 소리로는 알 수 없다.") + ")"
+            // 기준이 무엇이었는지에 따라, 다른 목소리라는 말을 얼마나 믿을 수 있는지를 함께 적는다.
+            + (!known ? ". 어느 쪽이 사용자인지는 소리로는 알 수 없다."
+                : locked ? ". 주인 목소리가 정해져 있어, 주인이 아닌 다른 목소리의 부분은 사용자의 말이 아니다."
+                : ". 지금 하는 일을 시킨 목소리가 아닌 부분은 그 일을 시킨 사람의 말이 아닐 수 있다.") + ")"
     }
 
     /// 이 말을 비서에게 넘겨도 되는지. working: 비서가 일을 하고 있는 중인지.
