@@ -409,6 +409,9 @@ final class Operator {
         try checkUndisturbed()
     }
 
+    /// 조작 직전: 비서의 글 칸이 열려 있으면 닫게 한다. 열린 채로는 비서가 누르는 글쇠가 그 칸으로 들어간다.
+    var onBeforeInput: () -> Void = {}
+
     private func ready() async throws {
         try await guardInput()
         // 비서가 마지막으로 조작한 뒤, 그리고 시킨 말 뒤에 사용자가 손을 댔고 아직 쓰는 중이면 기다린다.
@@ -419,6 +422,7 @@ final class Operator {
             throw Failure(fact ?? "사용자가 새로 말했다. 이어서 전달되는 말을 확인한다.")
         }
         try await hands.yieldToUser()
+        onBeforeInput()
         try checkUndisturbed()
     }
 
@@ -1260,7 +1264,7 @@ final class Operator {
     /// 방금 누른 자리와 때. 잇달아 한 번씩 눌러 두 번 누르기를 만드는 것을 알아본다.
     private var lastClick: (p: CGPoint, at: Date)?
     /// Finder 에서 골라 둔 항목의 이름. 다른 프로그램이면 읽지 않는다.
-    private func finderSelection(_ bundle: String) async -> [String] {
+    private func finderSelection(_ bundle: String) async -> [String]? {
         bundle.lowercased() == "com.apple.finder" ? await elements.selectionNames() : []
     }
     /// 브라우저에서 그 자리가 어떤 곳인지 읽지 못하면 개발자 도구가 아니라고 여기지 않고 멈춘다.
@@ -1276,7 +1280,8 @@ final class Operator {
     private func allowKeys(_ keys: String) throws {
         let combo = Set(Hands.parse(keys)), bundle = front?.bundleIdentifier ?? ""
         if let why = Guard.forbidden(key: combo, bundle: bundle) { throw Failure("차단됨: \(why)." + Guard.refusal) }
-        if Prefs.noCode, let why = Guard.code(key: combo, areas: [], bundle: bundle, blind: true) { throw Failure("차단됨: \(why)." + Guard.noCode) }
+        // 빠른 규칙은 누르는 때에 무엇이 골라져 있을지 알 수 없다.
+        if Prefs.noCode, let why = Guard.code(key: combo, areas: [], bundle: bundle, selection: nil) { throw Failure("차단됨: \(why)." + Guard.noCode) }
     }
 
     private func run(_ s: [String: Any]) async throws -> String {
@@ -1331,7 +1336,8 @@ final class Operator {
             let item = try await elements.menuItem(pid: app.processIdentifier, path: path)
             guard item.enabled else { throw Failure("'\(item.path)' 메뉴는 지금 쓸 수 없습니다.") }
             try refuse(Guard.forbidden(click: [item.path.components(separatedBy: " > ").last ?? ""], bundle: app.bundleIdentifier ?? ""))
-            try await noCode(Guard.code(click: [item.path.components(separatedBy: " > ").last ?? ""], areas: [], bundle: app.bundleIdentifier ?? "",
+            // 윗메뉴의 이름도 본다. "다음으로 열기 > 터미널"처럼 끝 이름만으로는 알 수 없는 것이 있다.
+            try await noCode(Guard.code(click: item.path.components(separatedBy: " > "), areas: [], bundle: app.bundleIdentifier ?? "",
                                         selection: await finderSelection(app.bundleIdentifier ?? "")))
             if let risk = declared ?? Guard.click(names: [item.path.components(separatedBy: " > ").last ?? ""], bundle: app.bundleIdentifier ?? "") {
                 try await confirm(risk, said: declared != nil)

@@ -62,7 +62,7 @@ enum Guard {
         (["com.google.chrome", "org.chromium.", "com.brave.browser"], [["cmd", "alt", "i"], ["cmd", "alt", "j"], ["cmd", "alt", "c"], ["cmd", "shift", "c"], ["f12"]]),
         (["com.microsoft.edgemac", "com.vivaldi.", "com.operasoftware.", "com.naver.whale"], [["cmd", "alt", "i"], ["cmd", "alt", "j"], ["cmd", "alt", "c"], ["f12"]]),
         (["company.thebrowser."], [["cmd", "alt", "i"], ["cmd", "alt", "j"]]),
-        (["com.apple.safari"], [["cmd", "alt", "i"], ["cmd", "alt", "c"]]),
+        (["com.apple.safari"], [["cmd", "alt", "i"], ["cmd", "alt", "c"], ["cmd", "alt", "u"], ["cmd", "alt", "a"], ["cmd", "shift", "c"]]),
         (["org.mozilla."], [["cmd", "alt", "i"], ["cmd", "alt", "k"], ["cmd", "alt", "c"], ["cmd", "shift", "c"], ["cmd", "shift", "k"], ["f12"]]),
     ]
     static func isBrowser(_ bundle: String) -> Bool { toolKeys.contains { $0.prefixes.contains(where: bundle.lowercased().hasPrefix) } }
@@ -76,13 +76,13 @@ enum Guard {
     private static let tools = rx(#"^(개발자 도구|개발자 도구 표시|Developer Tools|Toggle Developer Tools|JavaScript 콘솔|JavaScript Console|JavaScript 콘솔 보기|Show JavaScript Console"#
         + #"|웹 속성 보기|Show Web Inspector|웹 개발자 도구|Web Developer Tools)(…|\.\.\.)?$"#)
     /// 브라우저 안에서만 개발자 도구를 뜻하는 이름. 다른 프로그램과 웹 페이지에서는 흔한 단추 이름이다.
-    private static let browserTools = rx(#"^(검사|Inspect|요소 검사|요소 점검|Inspect Elements?|브라우저 콘솔|Browser Console)(…|\.\.\.)?$"#)
+    private static let browserTools = rx(#"^(검사|Inspect|요소 검사|요소 점검|Inspect Elements?|브라우저 콘솔|Browser Console|개발자용|Develop|개발자 정보|Developer)(…|\.\.\.)?$"#)
     /// 개발자 도구가 그리는 웹 영역의 주소. 페이지 제목은 누구나 지을 수 있어 보지 않는다.
     private static let toolURL = rx(#"^url:(devtools|chrome-devtools|inspector):|^url:about:devtools"#)
     /// 사파리의 웹 속성은 따로 뜨는 창이고 주소가 없어 창 제목으로 본다.
     private static let toolWindow = rx(#"^win:(Web Inspector|웹 속성)\s[—-]"#)
     private static let scriptFile = rx(#"\.(command|sh|zsh|bash|fish|py|rb|pl|js|mjs|ts|php|scpt|scptd|applescript|workflow|tool|jar|swift|go)$"#)
-    private static let opens = rx(#"^(열기|Open)$"#)
+    private static let opens = rx(#"^(열기|Open|다음으로 열기|Open With)$"#)
 
     private static func codeApp(_ bundle: String) -> String? { runsCode(bundle) ? "명령이나 코드를 실행하는 프로그램을 조작하는 일" : nil }
     /// areas: 그 자리를 품은 웹 영역의 주소("url:…")와 창의 제목("win:…").
@@ -92,27 +92,30 @@ enum Guard {
     }
     private static func script(_ names: [String]) -> String? { names.first { $0.count <= 255 && hit(scriptFile, $0) } }
 
-    /// count: 누르는 횟수. selection: Finder 에서 지금 골라 둔 항목의 이름.
-    static func code(click names: [String], areas: [String], bundle: String, count: Int = 1, selection: [String] = []) -> String? {
+    /// count: 누르는 횟수. selection: Finder 에서 지금 골라 둔 항목의 이름. 읽지 못했으면 nil 이고, 그때는 여는 조작을 막는 쪽으로 본다.
+    static func code(click names: [String], areas: [String], bundle: String, count: Int = 1, selection: [String]? = []) -> String? {
         if let why = codeApp(bundle) ?? inTools(areas, bundle) { return why }
         if let n = names.first(where: { $0.count <= 40 && hit(tools, $0) }) { return "개발자 도구를 여는 '\(n)'" }
         if isBrowser(bundle), let n = names.first(where: { $0.count <= 40 && hit(browserTools, $0) }) { return "개발자 도구를 여는 '\(n)'" }
         guard bundle.lowercased() == "com.apple.finder" else { return nil }
         if count >= 2, let n = script(names) { return "스크립트 파일 '\(n)' 실행" }
-        if names.contains(where: { hit(opens, $0) }), let n = script(selection) { return "스크립트 파일 '\(n)' 실행" }
+        if names.contains(where: { hit(opens, $0) }) {
+            guard let selection else { return "무엇을 골랐는지 읽지 못한 채 Finder 에서 여는 일" }
+            if let n = script(selection) { return "스크립트 파일 '\(n)' 실행" }
+        }
         return nil
     }
 
-    /// blind: 골라 둔 항목을 읽을 수 없는 자리(빠른 규칙)라 Finder 의 여는 단축키를 통째로 막는다.
-    static func code(key combo: Set<String>, areas: [String], bundle: String, selection: [String] = [], blind: Bool = false) -> String? {
+    /// selection 이 nil 이면 골라 둔 항목을 읽지 못한 것이라 Finder 의 여는 단축키를 막는다.
+    static func code(key combo: Set<String>, areas: [String], bundle: String, selection: [String]? = []) -> String? {
         if let why = codeApp(bundle) ?? inTools(areas, bundle) { return why }
         let b = bundle.lowercased()
         // fn 은 글쇠의 뜻을 바꾸지 않는다. 글자 글쇠가 여럿이면 어느 것이 눌릴지 몰라 하나씩 다 본다.
         let mods = combo.intersection(["cmd", "alt", "ctrl", "shift"])
         let keys = combo.subtracting(mods).subtracting(["fn"])
         if b == "com.apple.finder", mods.contains("cmd"), !keys.isDisjoint(with: ["o", "down"]) {
+            guard let selection else { return "무엇을 골랐는지 읽지 못한 채 Finder 에서 여는 단축키" }
             if let n = script(selection) { return "스크립트 파일 '\(n)' 실행" }
-            if blind { return "Finder 에서 고른 항목을 여는 단축키" }
         }
         let table = toolKeys.filter { $0.prefixes.contains(where: b.hasPrefix) }.flatMap(\.combos)
         if keys.contains(where: { table.contains(mods.union([$0])) }) { return "개발자 도구를 여는 단축키" }

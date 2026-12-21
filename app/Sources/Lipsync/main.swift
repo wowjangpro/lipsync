@@ -267,15 +267,16 @@ if let path = value("--transcribe") {
 } else if arguments.first == "--guard" {
     // 막는 규칙만 확인한다: --guard click|text|key <글> <묶음 ID>
     let (kind, text, bundle) = (arguments[safe: 1] ?? "", arguments[safe: 2] ?? "", arguments[safe: 3] ?? "")
+    func picked(_ i: Int) -> [String]? { arguments[safe: i] == "?" ? nil : [arguments[safe: i] ?? ""] }
     let why = switch kind {
     case "click": Guard.forbidden(click: [text], bundle: bundle)
     case "key": Guard.forbidden(key: Set(text.split(separator: "+").map(String.init)), bundle: bundle)
     // 비서를 부른 말로 보는지: --guard name <말> <이름>
     case "name": Phrases.callsMe(text, name: bundle) ? nil : "부른 말이 아님"
     // 명령과 코드 실행을 막는 규칙: 넷째 값은 그 자리를 품은 웹 영역의 주소("url:…")나 창의 제목("win:…").
-    // 다섯째는 누르는 횟수(click) 또는 Finder 에서 골라 둔 항목 이름(key), 여섯째는 click 의 골라 둔 항목 이름.
-    case "code-click": Guard.code(click: [text], areas: [arguments[safe: 4] ?? ""], bundle: bundle, count: Int(arguments[safe: 5] ?? "") ?? 1, selection: [arguments[safe: 6] ?? ""])
-    case "code-key": Guard.code(key: Set(text.split(separator: "+").map(String.init)), areas: [arguments[safe: 4] ?? ""], bundle: bundle, selection: [arguments[safe: 5] ?? ""])
+    // 다섯째는 누르는 횟수(click) 또는 Finder 에서 골라 둔 항목 이름(key), 여섯째는 click 의 골라 둔 항목 이름. "?" 는 읽지 못한 것.
+    case "code-click": Guard.code(click: [text], areas: [arguments[safe: 4] ?? ""], bundle: bundle, count: Int(arguments[safe: 5] ?? "") ?? 1, selection: picked(6))
+    case "code-key": Guard.code(key: Set(text.split(separator: "+").map(String.init)), areas: [arguments[safe: 4] ?? ""], bundle: bundle, selection: picked(5))
     case "code-text": Guard.code(text: text, areas: [arguments[safe: 4] ?? ""], bundle: bundle)
     default: Guard.forbidden(text: text, bundle: bundle)
     }
