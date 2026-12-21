@@ -316,6 +316,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 return
             }
             // 주인 목소리가 정해졌으면 다른 사람의 말은 Claude 에게 넘기지 않는다.
+            // 하던 일이 없으면 앞 일을 시킨 목소리는 잊는다. 승인을 기다리는 동안은 일이 끝난 것이 아니다.
+            if !self.busy, !self.keeping { self.voice.taskEnded() }
             guard self.voice.accepts(self.ears.lastClip, text: t, working: self.working) else {
                 self.probe?.log("다른 목소리라 넘김: \(t)")
                 self.model.heard = "(다른 목소리라 넘김) \(t)"

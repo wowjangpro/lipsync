@@ -299,6 +299,9 @@ final class SettingsModel: ObservableObject {
                         }
                     }
                     self.typeKey = Prefs.typeKeyLabel
+                } else if e.keyCode != UInt16(kVK_Escape), mods & (controlKey | optionKey | cmdKey) != 0,
+                          Prefs.typeKey.code == Int(e.keyCode), Prefs.typeKey.mods == mods {
+                    self.keyNote = "그 단축키는 글로 시키는 칸 열기에 쓰고 있습니다."
                 } else if e.keyCode != UInt16(kVK_Escape), mods & (controlKey | optionKey | cmdKey) != 0 {
                     let before = Prefs.hotKey
                     Prefs.hotKey = (Int(e.keyCode), mods)

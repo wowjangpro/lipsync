@@ -52,47 +52,66 @@ enum Guard {
     /// 글을 명령이나 코드로 돌리는 길은 사용자가 설정에서 풀기 전에는 승인으로도 열리지 않는다.
     static let noCode = " 이 맥에서는 비서가 명령이나 코드를 실행하지 못하게 해 두었다. 터미널, 스크립트 편집기, 코드 편집기, 브라우저의 개발자 도구를 쓰지 않고, 코드를 만들어 돌리는 다른 길로 돌아가지도 않는다. 화면을 보고 누르고 입력하는 길로 하고, 그 길이 없으면 멈추고 사용자에게 알린다."
 
+    /// 알려진 터미널의 묶음 ID 앞머리. 승인으로도 풀리지 않는 차단이라, 이름 일부가 겹치는 다른 프로그램이 걸리지 않게 앞머리로만 본다.
+    private static let shells = ["com.apple.terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty", "dev.warp.", "org.alacritty", "io.alacritty",
+                                 "net.kovidgoyal.kitty", "com.github.wez.wezterm", "com.stablyai.orca", "co.zeit.hyper", "org.tabby", "com.raphaelamorim.rio"]
     private static let editors = ["com.microsoft.vscode", "com.vscodium", "com.apple.dt.xcode", "com.jetbrains.", "com.google.android.studio",
                                   "dev.zed.", "com.sublimetext.", "com.todesktop.230313mzl4w4u92", "com.exafunction.windsurf", "com.panic.nova"]
-    private static let browsers = ["com.google.chrome", "com.apple.safari", "com.microsoft.edgemac", "com.brave.browser", "company.thebrowser.",
-                                   "org.mozilla.", "com.naver.whale", "com.operasoftware.", "com.vivaldi.", "org.chromium."]
-    static func isBrowser(_ bundle: String) -> Bool { browsers.contains(where: bundle.lowercased().hasPrefix) }
+    /// 브라우저마다 개발자 도구를 여는 단축키. 같은 조합이 다른 브라우저에서는 다른 일을 하므로 브라우저별로 둔다.
+    private static let toolKeys: [(prefixes: [String], combos: [Set<String>])] = [
+        (["com.google.chrome", "org.chromium.", "com.brave.browser"], [["cmd", "alt", "i"], ["cmd", "alt", "j"], ["cmd", "alt", "c"], ["cmd", "shift", "c"], ["f12"]]),
+        (["com.microsoft.edgemac", "com.vivaldi.", "com.operasoftware.", "com.naver.whale"], [["cmd", "alt", "i"], ["cmd", "alt", "j"], ["cmd", "alt", "c"], ["f12"]]),
+        (["company.thebrowser."], [["cmd", "alt", "i"], ["cmd", "alt", "j"]]),
+        (["com.apple.safari"], [["cmd", "alt", "i"], ["cmd", "alt", "c"]]),
+        (["org.mozilla."], [["cmd", "alt", "i"], ["cmd", "alt", "k"], ["cmd", "alt", "c"], ["cmd", "shift", "c"], ["cmd", "shift", "k"], ["f12"]]),
+    ]
+    static func isBrowser(_ bundle: String) -> Bool { toolKeys.contains { $0.prefixes.contains(where: bundle.lowercased().hasPrefix) } }
     /// 글을 명령이나 코드로 돌리는 프로그램: 터미널, 스크립트 편집기, 코드 편집기.
-    static func runsCode(_ bundle: String) -> Bool { runsText(bundle) || editors.contains(where: bundle.lowercased().hasPrefix) }
+    static func runsCode(_ bundle: String) -> Bool {
+        let b = bundle.lowercased()
+        return (shells + scripters + editors).contains(where: b.hasPrefix)
+    }
 
     /// 개발자 도구를 여는 메뉴와 단추의 이름. 본문 속 글과 섞이지 않게 이름 전체가 맞을 때만 본다.
     private static let tools = rx(#"^(개발자 도구|개발자 도구 표시|Developer Tools|Toggle Developer Tools|JavaScript 콘솔|JavaScript Console|JavaScript 콘솔 보기|Show JavaScript Console"#
-        + #"|요소 검사|Inspect Element|웹 속성 보기|Show Web Inspector|웹 개발자 도구|Web Developer Tools|브라우저 콘솔|Browser Console|스니펫|Snippets)(…|\.\.\.)?$"#)
-    /// 개발자 도구가 그리는 자리의 제목.
-    private static let toolArea = rx(#"^(DevTools|Developer Tools|Web Inspector|웹 속성)(\s|$|[-—:])"#)
+        + #"|요소 검사|Inspect Elements?|웹 속성 보기|Show Web Inspector|웹 개발자 도구|Web Developer Tools|브라우저 콘솔|Browser Console|스니펫|Snippets)(…|\.\.\.)?$"#)
+    /// 개발자 도구가 그리는 웹 영역의 주소. 페이지 제목은 누구나 지을 수 있어 보지 않는다.
+    private static let toolURL = rx(#"^url:(devtools|chrome-devtools|inspector):|^url:about:devtools"#)
+    /// 사파리의 웹 속성은 따로 뜨는 창이고 주소가 없어 창 제목으로 본다.
+    private static let toolWindow = rx(#"^win:(Web Inspector|웹 속성)\s[—-]"#)
     private static let scriptFile = rx(#"\.(command|sh|zsh|bash|fish|py|rb|pl|js|mjs|ts|php|scpt|scptd|applescript|workflow|tool|jar|swift|go)$"#)
+    private static let opens = rx(#"^(열기|Open)$"#)
 
     private static func codeApp(_ bundle: String) -> String? { runsCode(bundle) ? "명령이나 코드를 실행하는 프로그램을 조작하는 일" : nil }
+    /// areas: 그 자리를 품은 웹 영역의 주소("url:…")와 창의 제목("win:…").
+    private static func inTools(_ areas: [String], _ bundle: String) -> String? {
+        let safari = bundle.lowercased().hasPrefix("com.apple.safari")
+        return areas.contains(where: { hit(toolURL, $0) || (safari && hit(toolWindow, $0)) }) ? "브라우저의 개발자 도구를 조작하는 일" : nil
+    }
+    private static func script(_ names: [String]) -> String? { names.first { $0.count <= 255 && hit(scriptFile, $0) } }
 
-    /// areas: 그 자리를 품은 웹 영역과 창의 제목. count: 누르는 횟수.
-    static func code(click names: [String], areas: [String], bundle: String, count: Int = 1) -> String? {
-        if let why = codeApp(bundle) { return why }
-        if areas.contains(where: { hit(toolArea, $0) }) { return "브라우저의 개발자 도구를 조작하는 일" }
+    /// count: 누르는 횟수. selection: Finder 에서 지금 골라 둔 항목의 이름.
+    static func code(click names: [String], areas: [String], bundle: String, count: Int = 1, selection: [String] = []) -> String? {
+        if let why = codeApp(bundle) ?? inTools(areas, bundle) { return why }
         if let n = names.first(where: { $0.count <= 40 && hit(tools, $0) }) { return "개발자 도구를 여는 '\(n)'" }
         // 브라우저의 오른쪽 클릭 메뉴에 있는 이름. 다른 프로그램에서는 흔한 단추 이름이다.
         if isBrowser(bundle), let n = names.first(where: { ["검사", "Inspect"].contains($0) }) { return "개발자 도구를 여는 '\(n)'" }
-        if count >= 2, bundle.lowercased() == "com.apple.finder", let n = names.first(where: { $0.count <= 120 && hit(scriptFile, $0) }) { return "스크립트 파일 '\(n)' 실행" }
+        guard bundle.lowercased() == "com.apple.finder" else { return nil }
+        if count >= 2, let n = script(names) { return "스크립트 파일 '\(n)' 실행" }
+        if names.contains(where: { hit(opens, $0) }), let n = script(selection) { return "스크립트 파일 '\(n)' 실행" }
         return nil
     }
 
-    static func code(key combo: Set<String>, areas: [String], bundle: String) -> String? {
-        if let why = codeApp(bundle) { return why }
-        if areas.contains(where: { hit(toolArea, $0) }) { return "브라우저의 개발자 도구를 조작하는 일" }
-        guard isBrowser(bundle) else { return nil }
-        if combo.contains("f12") { return "개발자 도구를 여는 단축키" }
-        if combo.contains("cmd"), combo.contains("alt"), !combo.isDisjoint(with: ["i", "j", "c", "k"]) { return "개발자 도구를 여는 단축키" }
-        if combo.contains("cmd"), combo.contains("shift"), !combo.isDisjoint(with: ["c", "k"]) { return "개발자 도구를 여는 단축키" }
+    static func code(key combo: Set<String>, areas: [String], bundle: String, selection: [String] = []) -> String? {
+        if let why = codeApp(bundle) ?? inTools(areas, bundle) { return why }
+        let b = bundle.lowercased()
+        if b == "com.apple.finder", combo.contains("cmd"), !combo.isDisjoint(with: ["o", "down"]), let n = script(selection) { return "스크립트 파일 '\(n)' 실행" }
+        if toolKeys.contains(where: { $0.prefixes.contains(where: b.hasPrefix) && $0.combos.contains(combo) }) { return "개발자 도구를 여는 단축키" }
         return nil
     }
 
     static func code(text: String, areas: [String], bundle: String) -> String? {
-        if let why = codeApp(bundle) { return why }
-        if areas.contains(where: { hit(toolArea, $0) }) { return "브라우저의 개발자 도구를 조작하는 일" }
+        if let why = codeApp(bundle) ?? inTools(areas, bundle) { return why }
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if t.hasPrefix("javascript:") || t.hasPrefix("data:text/html") { return "주소 칸에 코드를 넣어 실행하는 일" }
         return nil
