@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreMedia
 import Speech
 
 /// 맥 안에서 한국어를 알아듣는다. 소리는 밖으로 나가지 않는다.
@@ -30,6 +31,10 @@ final class Ears {
     private var meter: Task<Void, Never>?
     private var settled = ""
     private var tentative = ""
+    /// settled 를 이루는 글 토막과 그 소리가 놓인 인식기 시각(초). 차례로 이으면 settled 와 같다.
+    private var spans: [(text: String, from: Double, to: Double)] = []
+    /// off 면 조각을 만들지 않아 예전과 같고, plain 이면 낱말 시각을 받지 않고 확정 결과의 경계로만 나눈다.
+    static let pieceMode = ProcessInfo.processInfo.environment["LIPSYNC_VOICE_PIECES"] ?? ""
     private var lastChange = Date.distantPast
 
     /// 사람 목소리가 마지막으로 들린 때.
@@ -148,8 +153,10 @@ final class Ears {
         guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: Locale(identifier: "ko_KR")) else {
             throw Failure("이 맥은 한국어 음성 인식을 지원하지 않습니다.")
         }
+        // 낱말마다 소리의 시각을 받아, 쉼 없이 이어진 말도 문장이 끝난 자리에서 나눌 수 있게 한다.
         let transcriber = SpeechTranscriber(locale: locale, transcriptionOptions: [],
-                                            reportingOptions: [.volatileResults, .fastResults], attributeOptions: [])
+                                            reportingOptions: [.volatileResults, .fastResults],
+                                            attributeOptions: Self.pieceMode.isEmpty ? [.audioTimeRange] : [])
         if let install = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
             try await install.downloadAndInstall()
         }
@@ -166,7 +173,13 @@ final class Ears {
         feeder.muted = muted
         reader = Task { [weak self] in
             do {
-                for try await r in transcriber.results { self?.heard(String(r.text.characters), final: r.isFinal) }
+                for try await r in transcriber.results {
+                    // 확정된 글은 낱말과 그 낱말이 시작된 시각도 꺼낸다. 시각이 붙어 오지 않았으면 비어 있다.
+                    let words = r.isFinal ? r.text.runs.compactMap { run in
+                        run.audioTimeRange.map { (String(r.text[run.range].characters), $0.start.seconds) }
+                    } : []
+                    self?.heard(String(r.text.characters), final: r.isFinal, from: r.range.start.seconds, to: r.range.end.seconds, words: words)
+                }
             } catch is CancellationError {
             } catch { NSLog("음성 인식 오류: \(error.localizedDescription)") }
         }
@@ -196,12 +209,14 @@ final class Ears {
         reader = nil
         settled = ""
         tentative = ""
+        spans = []
     }
 
-    private func heard(_ text: String, final: Bool) {
-        if muted { settled = ""; tentative = ""; return }
+    private func heard(_ text: String, final: Bool, from: Double = 0, to: Double = 0, words: [(String, Double)] = []) {
+        if muted { settled = ""; tentative = ""; spans = []; return }
         if final {
             settled += text
+            if Self.pieceMode != "off" { spans += Self.split(text, from: from, to: to, words: words) }
             tentative = ""
         } else {
             guard text != tentative else { return }
@@ -227,6 +242,51 @@ final class Ears {
     private static func isFiller(_ s: String) -> Bool {
         let t = s.filter { $0.isLetter || $0.isNumber }
         return t.isEmpty || t.allSatisfy { "어음아흠으".contains($0) }
+    }
+
+    /// 확정된 글 하나를 문장이 끝난 자리에서 나눈다. 낱말 시각이 없거나 글과 맞지 않으면 나누지 않는다.
+    private static func split(_ text: String, from: Double, to: Double, words: [(String, Double)]) -> [(text: String, from: Double, to: Double)] {
+        guard words.count > 1, words.map(\.0).joined() == text else { return [(text, from, to)] }
+        var out: [(text: String, from: Double, to: Double)] = []
+        var part = "", began = from
+        for (word, at) in words {
+            let before = part.trimmingCharacters(in: .whitespacesAndNewlines), next = word.trimmingCharacters(in: .whitespacesAndNewlines)
+            // 소수점처럼 숫자 사이에 낀 점은 문장의 끝이 아니다.
+            let inNumber = before.hasSuffix(".") && before.dropLast().last?.isNumber == true && next.first?.isNumber == true
+            if let last = before.last, ".?!。？！".contains(last), !next.isEmpty, !inNumber, at > began {
+                out.append((part, began, at))
+                part = ""
+                began = at
+            }
+            part += word
+        }
+        out.append((part, began, to))
+        return out
+    }
+
+    /// 방금 넘긴 말의 글 토막들을 lastClip 안의 자리로 바꾼다. 하나뿐이거나 자리가 맞지 않으면 빈 목록이다.
+    /// origin 은 lastClip 의 첫 표본이 지금까지 들어온 소리 가운데 몇 번째인지다.
+    private static func pieces(_ spans: [(text: String, from: Double, to: Double)], tail: String, text: String,
+                               feeder: Feeder, origin: Int, count: Int) -> [Piece] {
+        // 글자가 없는 토막(부호나 공백뿐)은 앞 토막에 붙인다. 맨 앞이면 다음 토막에 붙인다.
+        var parts: [(text: String, from: Double)] = []
+        var lead = ""
+        for s in spans {
+            if !s.text.contains(where: { $0.isLetter || $0.isNumber }) {
+                if parts.isEmpty { lead += s.text } else { parts[parts.count - 1].text += s.text }
+            } else {
+                parts.append((lead + s.text, s.from))
+                lead = ""
+            }
+        }
+        // 확정되지 않은 채 넘기는 글은 마지막 확정 토막 뒤의 소리다.
+        if !tail.isEmpty, let last = spans.last { parts.append((tail, last.to)) }
+        let clean = { (s: String) in s.trimmingCharacters(in: .whitespacesAndNewlines) }
+        guard parts.count > 1, clean(lead + parts.map(\.text).joined()) == text else { return [] }
+        // 첫 조각은 덩어리의 처음부터, 마지막 조각은 덩어리의 끝까지다.
+        let edges = [0] + parts.dropFirst().map { feeder.position($0.from) - origin } + [count]
+        guard zip(edges, edges.dropFirst()).allSatisfy({ $0 < $1 }) else { return [] }
+        return parts.indices.map { Piece(text: parts[$0].text, from: edges[$0], to: edges[$0 + 1]) }
     }
 
     /// 끝맺지 않은 말 뒤에 기다리는 시간(초).
@@ -283,10 +343,14 @@ final class Ears {
                     continue
                 }
                 handled = voice
+                let spans = self.spans, tail = self.tentative
                 self.settled = ""
                 self.tentative = ""
+                self.spans = []
                 let rest = ended.flatMap { e in began.map { max(0, $0.timeIntervalSince(e)) } }
-                self.lastClip = feeder.clip(from: (began ?? voice.addingTimeInterval(-4)).addingTimeInterval(-0.2), to: voice.addingTimeInterval(0.15))
+                let cut = feeder.cut(from: (began ?? voice.addingTimeInterval(-4)).addingTimeInterval(-0.2), to: voice.addingTimeInterval(0.15))
+                self.lastClip = cut.samples
+                self.lastPieces = Self.pieces(spans, tail: tail, text: text, feeder: feeder, origin: cut.origin, count: cut.samples.count)
                 began = nil
                 if !Task.isCancelled, !Self.isFiller(text) {
                     ended = voice
@@ -308,14 +372,20 @@ private final class Feeder: @unchecked Sendable {
     private var voiceConverter: AVAudioConverter?
     private var recent: [Float] = []
     private var recentEnd = Date.distantPast
+    /// recent 의 앞에서 버린 표본 수. recent 의 첫 표본이 지금까지 들어온 소리 가운데 몇 번째인지다.
+    private var dropped = 0
+    /// 지금까지 recent 에 쌓은 표본 수와 인식기로 보낸 소리의 길이(초). 인식기가 알려 주는 시각을 recent 의 자리로 바꾸는 데 쓴다.
+    private var held = 0
+    private var fed = 0.0
 
-    private func remember(_ buffer: AVAudioPCMBuffer) {
+    /// 최근 소리에 더하고, 더한 표본 수를 돌려준다.
+    private func remember(_ buffer: AVAudioPCMBuffer) -> Int {
         if voiceConverter?.inputFormat != buffer.format {
             voiceConverter = AVAudioConverter(from: buffer.format, to: Self.voiceFormat)
             voiceConverter?.primeMethod = .none
         }
         let room = AVAudioFrameCount(Double(buffer.frameLength) * 16000 / buffer.format.sampleRate) + 32
-        guard let voiceConverter, let out = AVAudioPCMBuffer(pcmFormat: Self.voiceFormat, frameCapacity: room) else { return }
+        guard let voiceConverter, let out = AVAudioPCMBuffer(pcmFormat: Self.voiceFormat, frameCapacity: room) else { return 0 }
         var given = false
         var error: NSError?
         voiceConverter.convert(to: out, error: &error) { _, status in
@@ -324,21 +394,34 @@ private final class Feeder: @unchecked Sendable {
             status.pointee = .haveData
             return buffer
         }
-        guard error == nil, out.frameLength > 0, let data = out.floatChannelData else { return }
+        guard error == nil, out.frameLength > 0, let data = out.floatChannelData else { return 0 }
         lock.withLock {
             recent.append(contentsOf: UnsafeBufferPointer(start: data[0], count: Int(out.frameLength)))
-            if recent.count > 16000 * 30 { recent.removeFirst(recent.count - 16000 * 24) }
+            if recent.count > 16000 * 30 {
+                dropped += recent.count - 16000 * 24
+                recent.removeFirst(recent.count - 16000 * 24)
+            }
             recentEnd = Date()
         }
+        return Int(out.frameLength)
     }
 
     /// 그 사이에 들어온 소리.
-    func clip(from: Date, to: Date) -> [Float] {
+    func clip(from: Date, to: Date) -> [Float] { cut(from: from, to: to).samples }
+
+    /// 그 사이에 들어온 소리와, 그 첫 표본이 지금까지 들어온 소리 가운데 몇 번째인지.
+    func cut(from: Date, to: Date) -> (samples: [Float], origin: Int) {
         lock.withLock {
             let end = recent.count - Int(max(0, recentEnd.timeIntervalSince(to)) * 16000)
             let start = max(0, recent.count - Int(max(0, recentEnd.timeIntervalSince(from)) * 16000))
-            return start < end ? Array(recent[start..<min(end, recent.count)]) : []
+            return (start < end ? Array(recent[start..<min(end, recent.count)]) : [], dropped + start)
         }
+    }
+
+    /// 인식기가 알려 준 시각(초)이 지금까지 들어온 소리 가운데 몇 번째 표본인지.
+    /// 지금의 끝에서 거꾸로 세므로 오래 켜 두어도 어긋남이 쌓이지 않는다.
+    func position(_ seconds: Double) -> Int {
+        lock.withLock { held - Int(((fed - seconds) * 16000).rounded()) }
     }
     private var _muted = false
     private var _lastVoice = Date.distantPast
@@ -372,13 +455,16 @@ private final class Feeder: @unchecked Sendable {
     func feed(_ incoming: AVAudioPCMBuffer) {
         guard !muted, let buffer = firstChannel(incoming) else { return }
         measure(buffer)
-        remember(buffer)
+        let kept = remember(buffer)
         if converter?.inputFormat != buffer.format {
             converter = AVAudioConverter(from: buffer.format, to: format)
             converter?.primeMethod = .none
         }
         let room = AVAudioFrameCount(Double(buffer.frameLength) * format.sampleRate / buffer.format.sampleRate) + 32
-        guard let converter, let out = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: room) else { return }
+        guard let converter, let out = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: room) else {
+            lock.withLock { held += kept }
+            return
+        }
         var given = false
         var error: NSError?
         converter.convert(to: out, error: &error) { _, status in
@@ -387,7 +473,13 @@ private final class Feeder: @unchecked Sendable {
             status.pointee = .haveData
             return buffer
         }
-        if error == nil, out.frameLength > 0 { sink.yield(AnalyzerInput(buffer: out)) }
+        let sent = error == nil && out.frameLength > 0
+        // 두 셈은 함께 늘려야 인식기 시각과 소리의 자리가 서로 맞는다.
+        lock.withLock {
+            held += kept
+            if sent { fed += Double(out.frameLength) / format.sampleRate }
+        }
+        if sent { sink.yield(AnalyzerInput(buffer: out)) }
     }
 
     /// 소리 제거를 켜면 채널이 여러 개로 오는데 처리된 목소리는 첫 채널에 있다.
