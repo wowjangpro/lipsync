@@ -203,6 +203,8 @@ final class Voice {
                 parts[i].distance = d
                 // 묶은 조각은 기준 목소리가 앞에 있으면 섞였어도 기준과 가깝게 나온다. 기준이라고는 적지 않는다.
                 if parts[i].kind == .bundled { if d >= Self.apart { parts[i].kind = .other } }
+                // 긴 조각이 기준과 어중간하게 가까우면 그 안에 다른 목소리가 섞였을 수 있다. 한 사람의 긴 말은 훨씬 가깝게 나온다.
+                else if parts[i].seconds >= 6, d >= 0.25, d < Self.limit { parts[i].kind = .unsure }
                 else { parts[i].kind = d < Self.limit ? .mine : d >= Self.apart ? .other : .unsure }
             }
         } else {
@@ -238,9 +240,11 @@ final class Voice {
             onLog("한 덩어리에 목소리가 섞여 있어 이 말로는 목소리를 익히지 않음")
             return true
         }
-        // 덩어리 전체가 아니라 기준 목소리인 조각 가운데 가장 긴 것을 이 말의 목소리로 삼는다.
-        let best = parts.indices.filter { parts[$0].kind == .mine && prints[$0] != nil }
-            .max { (parts[$0].seconds, -(parts[$0].distance ?? 0)) < (parts[$1].seconds, -(parts[$1].distance ?? 0)) }
+        // 덩어리 전체가 아니라 기준 목소리인 조각 가운데 기준과 가장 가까운 것을 이 말의 목소리로 삼는다. 2초가 넘는 조각이 있으면 그 가운데서 고른다.
+        let mine = parts.indices.filter { parts[$0].kind == .mine && prints[$0] != nil }
+        let lasting = mine.filter { parts[$0].seconds >= 2 }
+        let best = (lasting.isEmpty ? mine : lasting)
+            .min { (parts[$0].distance ?? 9, -parts[$0].seconds) < (parts[$1].distance ?? 9, -parts[$1].seconds) }
         guard let best, let print = prints[best], let d = parts[best].distance else { return true }
         let seconds = parts[best].seconds
         heardPrint = print
