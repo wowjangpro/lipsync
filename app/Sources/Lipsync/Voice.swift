@@ -44,12 +44,19 @@ final class Voice {
     /// 지금 하는 일을 시킨 목소리. 주인을 아직 익히는 중일 때, 일이 끝날 때까지만 기준으로 쓴다. 파일로 남기지 않는다.
     private var boss: [Float]?
     /// 비서에게 넘겼고 아직 비서에게 한 말인지 가려지지 않은 말들. 그 목소리 특징과 넘긴 때.
-    private var awaiting: [Int: (print: [Float]?, at: Date, idle: Bool, named: Bool)] = [:]
+    private var awaiting: [Int: (print: [Float]?, at: Date, idle: Bool, named: Bool, short: [Float]?)] = [:]
     /// 기준 목소리가 일을 시작한 말이나 이름을 부른 말에서 온 것이 아니다. 이름을 부른 말이 받아들여지면 그 목소리로 바꾼다.
     private var bossSoft = false
     private var heardNamed = false
     /// 목소리를 가릴 수 없는 짧은 말로 시작된 일이다. 기준이 설 때까지는 모두 받고, 처음 받아들여진 긴 말의 목소리를 기준으로 삼는다.
     private var openStart = false
+    /// 방금 들은 말이 목소리를 가릴 수 없게 짧았을 때, 앞뒤 조용한 부분을 뺀 그 말소리. 그 말로 일이 시작되면 씨앗을 뽑는 데 쓴다.
+    private var heardShort: [Float]?
+    /// 짧은 말로 시작된 일에서, 일을 시작한 목소리의 약한 특징과 그것에 쓰는 한계. 긴 말은 씨앗과 가까울 때만 기준이 된다. 파일로 남기지 않는다.
+    private var seeds: [(print: [Float], limit: Float)] = []
+    /// 짧은 말에서 뽑은 특징은 약해서 한계를 넓게 둔다. 이보다 짧은 말소리는 다른 사람과 갈리지 않아 씨앗으로 쓰지 않는다.
+    private static let seedLimit: Float = 0.6
+    private static let seedShortest = 0.5
     /// 방금 들은 말이 쉬고 있을 때 들린 것인지.
     private var heardIdle = false
     private var deciding: Bool { awaiting.values.contains { Date().timeIntervalSince($0.at) < 20 } }
@@ -106,6 +113,7 @@ final class Voice {
         boss = nil
         openStart = false
         bossSoft = false
+        seeds = []
     }
 
     /// 주인을 익히는 중에 일하는 동안 들린 말: 그 일을 시킨 목소리이거나 비서의 이름을 부른 말만 넘긴다.
@@ -307,6 +315,7 @@ final class Voice {
     func accepts(_ samples: [Float], text: String, working: Bool = false, pieces: [Ears.Piece] = []) -> Bool {
         pending = nil
         heardPrint = nil
+        heardShort = nil
         heardMixed = false
         heardNote = nil
         heardParts = []
@@ -318,6 +327,8 @@ final class Voice {
         guard state.mode != "off", let diarizer, !Phrases.isStop(text) else { return true }
         let made = seconds >= Self.shortest ? (try? diarizer.extractSpeakerEmbedding(from: samples)).flatMap { diarizer.validateEmbedding($0) ? $0 : nil } : nil
         if seconds >= Self.shortest { heardTally.wholes = 1 }
+        // 쉬는 중에 들린 짧은 말은 일을 시작하는 말일 수 있다. 특징은 여기서 뽑지 않고 말소리만 들고 있는다.
+        else if state.mode == "learning", !working, Ears.pieceMode != "off" { heardShort = Self.voiced(samples[...]) }
         // 조각이 여럿이면 한 덩어리 안에서 목소리가 바뀌었는지 본다. 분명히 섞였을 때만 여기서 끝내고, 아니면 아래의 길을 그대로 탄다.
         if made != nil, pieces.count > 1, mixed(samples, pieces: pieces, whole: made, working: working, with: diarizer) { return true }
         // 주인을 익히는 중이고 일하는 중이면, 아주 짧은 말도 그 일을 시킨 목소리인지 가릴 수 없어 넘기지 않는다.
@@ -433,15 +444,16 @@ final class Voice {
     }
 
     /// 글로 넣은 말처럼 목소리가 없는 말이다.
-    func clear() { pending = nil; heardPrint = nil; heardIdle = false }
+    func clear() { pending = nil; heardPrint = nil; heardIdle = false; heardShort = nil }
 
     /// 방금 가린 말을 이 번호로 비서에게 넘긴다.
     func mark(_ uid: Int, spoken: Bool = true) {
         if let i = pending { sent[uid] = i }
         pending = nil
         // 글로 넣은 말은 목소리가 없어 기준을 세우는 데 쓰지 않는다.
-        if spoken { awaiting[uid] = (heardPrint, Date(), heardIdle, heardNamed) }
+        if spoken { awaiting[uid] = (heardPrint, Date(), heardIdle, heardNamed, heardShort) }
         heardPrint = nil
+        heardShort = nil
         heardIdle = false
         if awaiting.count > 40 { awaiting = awaiting.filter { $0.key > uid - 40 } }
         if sent.count > 40 { sent = sent.filter { $0.key > uid - 40 } }
@@ -453,14 +465,33 @@ final class Voice {
             if boss == nil {
                 // 기준이 없을 때 처음 받아들여진 말의 목소리가 그 일을 시킨 목소리다.
                 if let print = said.print {
-                    boss = print
-                    // 일을 시작한 말도 이름을 부른 말도 아니면 옆 사람 것일 수 있다. 이름을 부른 목소리가 나오면 그쪽으로 바꾼다.
-                    bossSoft = !said.idle && !said.named
-                    openStart = false
-                    onLog("이 말의 목소리를 일을 시킨 목소리로 삼음")
+                    // 일을 시작한 목소리의 씨앗이 있으면 그것과 가까운 목소리만 기준이 된다. 이름을 부른 말은 멀어도 기준이 된다.
+                    let near = seeds.map { (Self.distance($0.print, print), $0.limit) }.min { $0.0 - $0.1 < $1.0 - $1.1 }
+                    if let near { onLog(String(format: "일을 시작한 목소리와의 거리 %.2f (한계 %.2f)", near.0, near.1)) }
+                    if openStart, !said.named, let near, near.0 >= near.1 {
+                        onLog("일을 시작한 목소리와 달라 일을 시킨 목소리로 삼지 않음")
+                    } else {
+                        boss = print
+                        // 일을 시작한 말도 이름을 부른 말도 아니면 옆 사람 것일 수 있다. 이름을 부른 목소리가 나오면 그쪽으로 바꾼다.
+                        bossSoft = !said.idle && !said.named
+                        openStart = false
+                        seeds = []
+                        onLog("이 말의 목소리를 일을 시킨 목소리로 삼음")
+                    }
                 } else if said.idle {
                     openStart = true
                     onLog("짧은 말로 시작된 일이라 기준 목소리가 설 때까지 모두 받음")
+                    // 시작한 말의 말소리가 넉넉하면 그 목소리를 씨앗으로 둔다. 두뇌로 넘긴 뒤라 여기서 뽑아도 늦어지는 것이 없다.
+                    seeds = []
+                    if let sound = said.short, let diarizer {
+                        let seconds = Double(sound.count) / 16000
+                        if seconds >= Self.seedShortest, let made = try? diarizer.extractSpeakerEmbedding(from: sound), diarizer.validateEmbedding(made) {
+                            seeds = [(made, Self.seedLimit)]
+                            onLog(String(format: "시작한 말의 목소리를 씨앗으로 둠 (말소리 %.2f초)", seconds))
+                        } else {
+                            onLog(String(format: "시작한 말이 짧아 씨앗을 두지 못함 (말소리 %.2f초)", seconds))
+                        }
+                    }
                 }
             } else if bossSoft, said.named, let print = said.print {
                 boss = print
@@ -478,6 +509,12 @@ final class Voice {
             onDecided("지금까지 일을 가장 많이 시킨 목소리를 주인으로 정했습니다. 이제 이 목소리의 말만 듣겠습니다. 아니면 글로 \"목소리 다시 배워\"라고 입력해 주세요.")
         }
         save()
+    }
+
+    /// 지금 일을 시킨 목소리와 이 소리의 거리(점검용). 기준이 없거나 소리가 짧으면 nil. 아무것도 바꾸지 않는다.
+    func bossDistance(_ samples: [Float]) -> Float? {
+        guard let boss, let diarizer, let made = try? diarizer.extractSpeakerEmbedding(from: samples), diarizer.validateEmbedding(made) else { return nil }
+        return Self.distance(boss, made)
     }
 
     private var status: String {
