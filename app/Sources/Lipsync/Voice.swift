@@ -489,7 +489,7 @@ final class Voice {
     func verdict(_ uid: Int, heeded: Bool, picked: Int? = nil) {
         if var said = awaiting.removeValue(forKey: uid), heeded, state.mode == "learning" {
             // 두뇌가 지목한 목소리가 있어도 바로 기준으로 삼지 않는다. 지목이 틀릴 수 있어서, 씨앗을 그 목소리 하나로 좁히기만 한다.
-            // 기준은 그 뒤 씨앗과 가까운 긴 말이 받아들여질 때 서고, 그때까지는 모든 말을 받으므로 지목이 틀려도 사용자의 말이 버려지지 않는다.
+            // 기준은 그 뒤 씨앗과 가까운 긴 말이 받아들여질 때 서고, 그때까지는 모든 말을 받으므로 지목이 틀려도 사용자의 말이 버려지지 않는다. 다만 틀리게 지목된 쪽의 긴 말이 받아들여지면 그쪽이 기준이 된다.
             if boss == nil, said.print == nil, said.idle, let picked, said.voices.indices.contains(picked - 1) {
                 said.voices = [said.voices[picked - 1]]
                 onLog("두뇌의 지목으로 기준 후보를 \(picked)번째 목소리로 좁힘")
