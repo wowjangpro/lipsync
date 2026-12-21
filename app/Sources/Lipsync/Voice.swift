@@ -488,19 +488,11 @@ final class Voice {
     /// picked: 목소리가 섞인 말에서 두뇌가 지시였다고 본 목소리의 차례(첫째가 1). 모르면 nil.
     func verdict(_ uid: Int, heeded: Bool, picked: Int? = nil) {
         if var said = awaiting.removeValue(forKey: uid), heeded, state.mode == "learning" {
-            // 두뇌가 지목한 목소리가 있으면 그것을 이 말의 목소리로 삼는다. 짧은 조각의 특징은 약해서 바로 기준으로 삼지 않고 씨앗으로만 쓴다.
-            // 지금 값으로는 목록에 드는 조각이 모두 pairStrong 이상이라 짧은 쪽은 돌지 않는다. pairShortest 를 낮췄을 때만 돈다.
-            var pointed = false
-            if boss == nil, let picked, said.voices.indices.contains(picked - 1) {
-                let one = said.voices[picked - 1]
-                if one.seconds >= Self.pairStrong {
-                    said.print = one.print
-                    pointed = true
-                    onLog("두뇌가 \(picked)번째 목소리를 지시한 목소리로 지목함")
-                } else {
-                    said.voices = [one]
-                    onLog("두뇌가 \(picked)번째 목소리를 지목했으나 조각이 짧아 씨앗으로만 씀")
-                }
+            // 두뇌가 지목한 목소리가 있어도 바로 기준으로 삼지 않는다. 지목이 틀릴 수 있어서, 씨앗을 그 목소리 하나로 좁히기만 한다.
+            // 기준은 그 뒤 씨앗과 가까운 긴 말이 받아들여질 때 서고, 그때까지는 모든 말을 받으므로 지목이 틀려도 사용자의 말이 버려지지 않는다.
+            if boss == nil, said.print == nil, said.idle, let picked, said.voices.indices.contains(picked - 1) {
+                said.voices = [said.voices[picked - 1]]
+                onLog("두뇌의 지목으로 기준 후보를 \(picked)번째 목소리로 좁힘")
             }
             if boss == nil {
                 // 기준이 없을 때 처음 받아들여진 말의 목소리가 그 일을 시킨 목소리다.
@@ -512,8 +504,8 @@ final class Voice {
                         onLog("일을 시작한 목소리와 달라 일을 시킨 목소리로 삼지 않음")
                     } else {
                         boss = print
-                        // 일을 시작한 말도 이름을 부른 말도 아니면 옆 사람 것일 수 있고, 두뇌가 지목해서 선 기준도 틀렸을 수 있다. 이름을 부른 목소리가 나오면 그쪽으로 바꾼다.
-                        bossSoft = pointed || (!said.idle && !said.named)
+                        // 일을 시작한 말도 이름을 부른 말도 아니면 옆 사람 것일 수 있다. 이름을 부른 목소리가 나오면 그쪽으로 바꾼다.
+                        bossSoft = !said.idle && !said.named
                         openStart = false
                         seeds = []
                         onLog("이 말의 목소리를 일을 시킨 목소리로 삼음")
