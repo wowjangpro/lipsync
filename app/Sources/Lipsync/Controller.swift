@@ -336,14 +336,15 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             // 주인 목소리가 정해졌으면 다른 사람의 말은 Claude 에게 넘기지 않는다.
             // 하던 일이 없으면 앞 일을 시킨 목소리는 잊는다. 승인을 기다리는 동안은 일이 끝난 것이 아니다.
             if !self.busy, !self.keeping { self.voice.taskEnded() }
-            guard self.voice.accepts(self.ears.lastClip, text: t, working: self.working) else {
+            guard self.voice.accepts(self.ears.lastClip, text: t, working: self.working, pieces: self.ears.lastPieces) else {
                 self.probe?.log("다른 목소리라 넘김: \(t)")
                 // 일하는 중에는 넘긴 말을 알약에 적지 않고 들은 색도 바로 거둔다. 넘긴 말은 설정 창에 남는다.
                 self.model.heard = self.busy ? "" : "(다른 목소리라 넘김) \(t)"
                 self.op.release()
                 return
             }
-            self.utterance(t, spoken: true, rest: rest)
+            // 한 덩어리 안에서 목소리가 바뀌었으면 어느 부분이 누구 목소리인지도 함께 넘긴다.
+            self.utterance(t, spoken: true, rest: rest, voices: self.voice.heardNote)
         }
         voice.onLog = { [weak self] in self?.probe?.log($0) }
         voice.onDecided = { [weak self] text in
@@ -453,7 +454,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     /// 들은 말은 모두 Claude 에게 넘긴다. 앱은 뜻을 가리지 않는다.
-    func utterance(_ text: String, spoken: Bool = false, rest: TimeInterval? = nil) {
+    func utterance(_ text: String, spoken: Bool = false, rest: TimeInterval? = nil, voices: String? = nil) {
         defer { op.release() }
         if !spoken { voice.clear() }
         // 이어지는 말인지는 쉰 시간으로 자르지 않고 Claude 가 정한다. 여기서는 사실만 넘긴다.
@@ -475,7 +476,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         let stopped = halted
         halted = false
-        askClaude(text, before: before, rest: rest, halted: stopped, spoken: spoken)
+        askClaude(text, before: before, rest: rest, halted: stopped, spoken: spoken, voices: voices)
     }
 
     private var lastHeard: String?
@@ -485,7 +486,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// 마이크로 들었고 아직 비서에게 한 말인지 가려지지 않은 말들.
     private var unjudged: [Int: String] = [:]
 
-    private func askClaude(_ text: String, fromApp: Bool = false, before: String? = nil, rest: TimeInterval? = nil, halted: Bool = false, spoken: Bool = false) {
+    private func askClaude(_ text: String, fromApp: Bool = false, before: String? = nil, rest: TimeInterval? = nil, halted: Bool = false, spoken: Bool = false, voices: String? = nil) {
         if fromApp, probeTimeUp { resumedAfterStop += 1; probe?.log("정지 뒤에 앱이 스스로 일을 다시 시킴: \(text.prefix(60))") }
         guard brain.running else {
             setBusy(false)
@@ -519,7 +520,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 if fresh { await op.remember() }
                 var screen: [String: Any] = ["text": o.text]
                 screen["image"] = o.image
-                brain.user(text, screen: screen, fromApp: fromApp, before: before, rest: rest, halted: halted, uid: fromApp ? nil : uid, spoken: gated)
+                brain.user(text, screen: screen, fromApp: fromApp, before: before, rest: rest, halted: halted, uid: fromApp ? nil : uid, spoken: gated, voices: voices)
                 probe?.log("Claude 에 보냄" + sinceVoice)
             } catch {
                 show(error.localizedDescription)
