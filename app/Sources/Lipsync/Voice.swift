@@ -668,3 +668,30 @@ final class Voice {
         return (status, false)
     }
 }
+
+/// 점검 도구(--voice-bench)가 목소리 구분의 셈을 그대로 쓰도록 여는 통로.
+/// 모두 static 이고 Voice 의 상태와 voice.json 을 건드리지 않는다. 앱의 판정은 이 함수들을 부르지 않는다.
+extension Voice {
+    static func benchDistance(_ a: [Float], _ b: [Float]) -> Float { distance(a, b) }
+    static func benchBlend(_ a: [Float], _ b: [Float], _ share: Float) -> [Float] { blend(a, b, share) }
+    static var benchLimit: Float { limit }
+    static var benchShortest: Double { shortest }
+    /// enroll(_ samples:) 안에 숫자로 적힌 등록 규칙의 사본. 이보다 짧은 문장은 받지 않는다.
+    static let benchEnrollSeconds = 1.5
+    /// enroll(_ samples:) 안에 숫자로 적힌 등록 규칙의 사본. 첫 문장과 이보다 멀면 버린다.
+    static let benchEnrollFar: Float = 0.4
+
+    /// accepts, glance, enroll 이 특징을 뽑는 식의 사본. 길이가 모자라거나 뽑지 못했거나 쓸 수 없는 값이면 nil.
+    static func benchPrint(_ samples: [Float], atLeast seconds: Double, with diarizer: DiarizerManager) -> [Float]? {
+        guard Double(samples.count) / 16000 >= seconds else { return nil }
+        return (try? diarizer.extractSpeakerEmbedding(from: samples)).flatMap { diarizer.validateEmbedding($0) ? $0 : nil }
+    }
+
+    /// start() 가 모델을 준비하는 차례의 사본. Voice 를 만들지 않아 voice.json 을 읽지 않는다.
+    static func benchDiarizer() async throws -> DiarizerManager {
+        let models = try await DiarizerModels.downloadIfNeeded()
+        let d = DiarizerManager()
+        d.initialize(models: models)
+        return d
+    }
+}

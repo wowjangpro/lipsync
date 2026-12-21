@@ -911,6 +911,11 @@ if let path = value("--transcribe") {
         } catch { print(error.localizedDescription); exit(1) }
     }
     app.run()
+} else if arguments.contains("--voice-record") || arguments.contains("--voice-bench") {
+    // 점검: 목소리 구분의 정확도를 재려고 들은 말 덩어리를 폴더에 남기거나(--voice-record), 남긴 폴더를 분석한다(--voice-bench).
+    // 값이 빠졌거나 틀려도 이 갈래가 잡아 쓰는 법을 찍고 끝낸다. 어떤 길로든 exit 으로 끝나 아래의 보통 실행에 닿지 않는다.
+    Task { @MainActor in await VoiceTools.run(arguments) }
+    RunLoop.main.run()
 } else {
     let controller = MainActor.assumeIsolated {
         let probe = (value("--do") ?? value("--do-audio").map { _ in "" }).map { Probe(text: $0, dryRun: arguments.contains("--dry-run"), approve: arguments.contains("--approve"),
