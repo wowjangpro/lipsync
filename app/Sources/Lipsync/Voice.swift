@@ -32,6 +32,8 @@ final class Voice {
     private static let pairShortest = number("LIPSYNC_VOICE_PAIR", 1.5)
     private static let pairSame: Float = 0.4
     private static let pairApart: Float = 0.7
+    /// 덩어리 전체가 기준 목소리와 이보다 가까우면 한 사람의 말로 보고 조각을 따로 재지 않는다. 보통의 말이 늦어지지 않게 한다.
+    private static let sure = Float(number("LIPSYNC_VOICE_SURE", 0.15))
     /// 한 덩어리에서 따로 재는 조각의 수. 넘으면 앞의 것들은 묶어서 한 번에 잰다.
     private static let most = 4
 
@@ -189,7 +191,11 @@ final class Voice {
         let began = Date()
         defer { heardTally.ms = Date().timeIntervalSince(began) * 1000 }
         let base = locked ? state.owner : working ? boss : nil
-        if let base, let whole { heardTally.whole = Self.distance(base, whole) }
+        if let base, let whole {
+            let d = Self.distance(base, whole)
+            heardTally.whole = d
+            if d < Self.sure { return false }
+        }
         // 기준이 있으면 그 기준과, 없으면 조각끼리 견준다. 조각끼리는 더 길어야 믿을 수 있다.
         let least = base == nil ? Self.pairShortest : Self.shortest
         var clips = pieces.map { Self.voiced(samples[max(0, $0.from)..<min($0.to, samples.count)]) }
