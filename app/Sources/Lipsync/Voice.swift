@@ -26,6 +26,14 @@ final class Voice {
     private static let limit = Float(number("LIPSYNC_VOICE_LIMIT", 0.45))
     /// 이보다 짧은 말은 누구 목소리인지 가리기 어려워 그대로 받는다.
     private static let shortest = 1.0
+    /// 한 덩어리를 조각으로 나눠 볼 때, 기준 목소리와 이보다 멀어야 다른 목소리라고 적는다. 한계와 이 값 사이는 모른다고 적는다.
+    private static let apart = limit + 0.15
+    /// 기준 목소리가 없을 때 조각끼리 견주는 값. 이보다 짧은 조각은 견주지 않고, 이보다 가까우면 같은 목소리, 이보다 멀면 다른 목소리로 본다.
+    private static let pairShortest = number("LIPSYNC_VOICE_PAIR", 1.5)
+    private static let pairSame: Float = 0.4
+    private static let pairApart: Float = 0.7
+    /// 한 덩어리에서 따로 재는 조각의 수. 넘으면 앞의 것들은 묶어서 한 번에 잰다.
+    private static let most = 4
 
     private var state = (try? JSONDecoder().decode(State.self, from: Data(contentsOf: Voice.file))) ?? State()
     private var diarizer: DiarizerManager?
@@ -124,16 +132,190 @@ final class Voice {
         return true
     }
 
+    // MARK: - 한 덩어리 안의 목소리 바뀜
+
+    /// 방금 accepts 가 본 덩어리 안에서 목소리가 바뀐 것이 분명했는지. accepts 를 부른 그 흐름 안에서만 그 말의 것이다.
+    private(set) var heardMixed = false
+    /// 그 덩어리의 어느 부분이 누구 목소리인지 적은 한 줄. 섞였을 때만 있다.
+    private(set) var heardNote: String?
+    /// 조각 하나를 본 결과. seconds 는 앞뒤 조용한 부분을 뺀 길이, distance 는 견준 목소리와의 거리다.
+    struct Part {
+        /// mine: 기준 목소리. other: 기준이 아닌 목소리. voice: 기준이 없을 때 몇째 목소리인지.
+        /// tooShort: 짧아서 모름. unsure: 가리지 못함. bundled: 여러 마디를 묶어 재서 가리지 못함.
+        enum Kind: Equatable { case mine, other, voice(Int), tooShort, unsure, bundled }
+        var text: String
+        var seconds: Double
+        var kind: Kind
+        var distance: Float?
+        /// 그 조각의 이름표를 사람이 읽는 말로. 기준이 무엇이었는지에 따라 말이 달라진다.
+        var label = ""
+    }
+    /// 조각마다 본 것. 조각을 견줘 봤으면 섞이지 않았어도 채운다.
+    private(set) var heardParts: [Part] = []
+    /// 방금 accepts 의 셈(점검용). 통짜 벡터와 기준의 거리, 특징을 뽑은 횟수, 조각을 보는 데 든 시간.
+    private(set) var heardTally: (whole: Float?, wholes: Int, parts: Int, ms: Double) = (nil, 0, 0, 0)
+
+    /// 앞뒤의 조용한 부분을 뺀 소리. 침묵이 섞이면 목소리 특징이 흐려진다. 가운데의 쉼은 그대로 둔다.
+    static func voiced(_ samples: ArraySlice<Float>) -> [Float] {
+        let frame = 320
+        let levels = stride(from: samples.startIndex, to: samples.endIndex, by: frame).map { i -> Float in
+            let part = samples[i..<min(i + frame, samples.endIndex)]
+            return (part.reduce(0) { $0 + $1 * $1 } / Float(part.count)).squareRoot()
+        }
+        // 마이크 쪽에서 목소리로 보는 바닥값과, 이 조각에서 가장 큰 소리의 15% 가운데 큰 쪽.
+        let floor = max(0.004, (levels.max() ?? 0) * 0.15)
+        guard let first = levels.firstIndex(where: { $0 >= floor }), let last = levels.lastIndex(where: { $0 >= floor }) else { return [] }
+        return Array(samples[(samples.startIndex + first * frame)..<min(samples.startIndex + (last + 1) * frame, samples.endIndex)])
+    }
+
+    /// 조각마다 목소리를 견줘, 한 덩어리 안에서 목소리가 분명히 바뀌었으면 사실을 남기고 true 를 돌려준다.
+    /// true 면 그 덩어리는 넘긴다. false 면 아무것도 바꾸지 않았으니 통짜 벡터로 하던 대로 한다.
+    private func mixed(_ samples: [Float], pieces: [Ears.Piece], whole: [Float]?, working: Bool, with diarizer: DiarizerManager) -> Bool {
+        let locked = state.mode == "locked" && state.owner != nil
+        // 익히는 중에 일하고 있는데 기준도 없고 가리는 중도 아니면 이름을 부른 말만 받는다. 조각을 볼 일이 없다.
+        if !locked, working, boss == nil, !deciding, !openStart { return false }
+        let began = Date()
+        defer { heardTally.ms = Date().timeIntervalSince(began) * 1000 }
+        let base = locked ? state.owner : working ? boss : nil
+        if let base, let whole { heardTally.whole = Self.distance(base, whole) }
+        // 기준이 있으면 그 기준과, 없으면 조각끼리 견준다. 조각끼리는 더 길어야 믿을 수 있다.
+        let least = base == nil ? Self.pairShortest : Self.shortest
+        var clips = pieces.map { Self.voiced(samples[max(0, $0.from)..<min($0.to, samples.count)]) }
+        var parts = zip(pieces, clips).map { Part(text: $0.text, seconds: Double($1.count) / 16000, kind: .tooShort) }
+        // 잴 조각이 많으면 뒤의 것들만 따로 재고 앞의 것들은 한데 묶는다. 묶은 것은 그 안에서 목소리가 바뀌었을 수 있다.
+        let long = parts.indices.filter { parts[$0].seconds >= least }
+        if long.count > Self.most {
+            let keep = long[long.count - (Self.most - 1)]
+            let sound = Self.voiced(samples[max(0, pieces[0].from)..<min(pieces[keep - 1].to, samples.count)])
+            parts = [Part(text: parts[..<keep].map(\.text).joined(), seconds: Double(sound.count) / 16000, kind: .bundled)] + parts[keep...]
+            clips = [sound] + clips[keep...]
+        }
+        func extract(_ i: Int) -> [Float]? {
+            heardTally.parts += 1
+            return (try? diarizer.extractSpeakerEmbedding(from: clips[i])).flatMap { diarizer.validateEmbedding($0) ? $0 : nil }
+        }
+        var prints: [[Float]?] = parts.map { _ in nil }
+        if let base {
+            for i in parts.indices where parts[i].seconds >= Self.shortest {
+                prints[i] = extract(i)
+                guard let p = prints[i] else { parts[i].kind = parts[i].kind == .bundled ? .bundled : .unsure; continue }
+                let d = Self.distance(base, p)
+                parts[i].distance = d
+                // 묶은 조각은 기준 목소리가 앞에 있으면 섞였어도 기준과 가깝게 나온다. 기준이라고는 적지 않는다.
+                if parts[i].kind == .bundled { if d >= Self.apart { parts[i].kind = .other } }
+                else { parts[i].kind = d < Self.limit ? .mine : d >= Self.apart ? .other : .unsure }
+            }
+        } else {
+            // 차례대로 묶는다. 각 목소리는 그 목소리로 처음 들린 조각이 대표다.
+            var voices: [[Float]] = []
+            for i in parts.indices where parts[i].seconds >= least && parts[i].kind != .bundled {
+                prints[i] = extract(i)
+                guard let p = prints[i] else { parts[i].kind = .unsure; continue }
+                let near = voices.indices.map { ($0, Self.distance(voices[$0], p)) }.min { $0.1 < $1.1 }
+                parts[i].distance = near?.1
+                if let (v, d) = near, d < Self.pairSame { parts[i].kind = .voice(v + 1) }
+                else if near == nil || near!.1 >= Self.pairApart {
+                    voices.append(p)
+                    parts[i].kind = .voice(voices.count)
+                } else { parts[i].kind = .unsure }
+            }
+        }
+        for i in parts.indices { parts[i].label = Self.label(parts[i].kind, locked: locked) }
+        heardParts = parts
+        onLog("조각 \(parts.count)개: " + parts.map { p in
+            p.label + (p.distance.map { String(format: " %.2f", $0) } ?? "") + String(format: " (%.1f초)", p.seconds)
+        }.joined(separator: " / "))
+        let kinds = parts.map(\.kind)
+        if base != nil {
+            guard kinds.contains(.mine), kinds.contains(.other) else { return false }
+        } else {
+            guard kinds.contains(.voice(2)) else { return false }
+        }
+        heardMixed = true
+        heardNote = Self.note(parts, known: base != nil)
+        // 누가 사용자인지 모르는 채로 섞였으면 어느 조각도 기준으로 삼지 않는다. 무리에도 넣지 않는다.
+        guard let base else {
+            onLog("한 덩어리에 목소리가 섞여 있어 이 말로는 목소리를 익히지 않음")
+            return true
+        }
+        // 덩어리 전체가 아니라 기준 목소리인 조각 가운데 가장 긴 것을 이 말의 목소리로 삼는다.
+        let best = parts.indices.filter { parts[$0].kind == .mine && prints[$0] != nil }
+            .max { (parts[$0].seconds, -(parts[$0].distance ?? 0)) < (parts[$1].seconds, -(parts[$1].distance ?? 0)) }
+        guard let best, let print = prints[best], let d = parts[best].distance else { return true }
+        let seconds = parts[best].seconds
+        heardPrint = print
+        if locked {
+            onLog(String(format: "한 덩어리에 다른 목소리가 섞여 있음. 주인 목소리인 조각의 거리 %.2f (%.1f초)", d, seconds))
+            if d < 0.25, seconds >= 2 {
+                state.owner = Self.blend(base, print, 0.05)
+                save()
+            }
+            return true
+        }
+        // 익히는 중: 통짜 벡터로 하던 무리 짓기를 그 조각의 목소리로 한다.
+        let near = state.groups.indices.map { ($0, Self.distance(state.groups[$0].center, print)) }.min { $0.1 < $1.1 }
+        if let (i, d) = near, d < 0.4 {
+            state.groups[i].heard += 1
+            state.groups[i].center = Self.blend(state.groups[i].center, print, 1 / Float(min(state.groups[i].heard, 20)))
+            pending = i
+        } else {
+            if state.groups.count >= 12, let weakest = state.groups.indices.min(by: { (state.groups[$0].asked, state.groups[$0].heard) < (state.groups[$1].asked, state.groups[$1].heard) }) {
+                state.groups.remove(at: weakest)
+            }
+            state.groups.append(Group(center: print, heard: 1))
+            pending = state.groups.count - 1
+        }
+        onLog("목소리 \(state.groups.count)가지, 지금 말은 \((pending ?? -1) + 1)번")
+        save()
+        onLog(String(format: "한 덩어리에 다른 목소리가 섞여 있음. 일을 시킨 목소리인 조각의 거리 %.2f (%.1f초)", d, seconds))
+        if d < 0.25, seconds >= 2 { boss = Self.blend(base, print, 0.1) }
+        return true
+    }
+
+    private static func label(_ kind: Part.Kind, locked: Bool) -> String {
+        switch kind {
+        case .mine: locked ? "주인 목소리" : "지금 하는 일을 시킨 목소리"
+        case .other: locked ? "주인이 아닌 다른 목소리" : "그 목소리가 아닌 다른 목소리"
+        case .voice(let n): (["첫째", "둘째", "셋째", "넷째"].indices.contains(n - 1) ? ["첫째", "둘째", "셋째", "넷째"][n - 1] : "\(n)번째") + " 목소리"
+        case .tooShort: "짧아서 누구 목소리인지 모름"
+        case .unsure: "누구 목소리인지 가리지 못함"
+        case .bundled: "여러 마디를 묶어 재서 가리지 못함"
+        }
+    }
+
+    /// 두뇌에 넘길 한 줄. 글은 자르지 않고, 어느 부분이 누구 목소리로 들렸는지만 적는다.
+    private static func note(_ parts: [Part], known: Bool) -> String {
+        // 이웃한 같은 이름표는 하나로 합쳐 적는다.
+        var runs: [Part] = []
+        for p in parts {
+            if let last = runs.last, last.kind == p.kind {
+                runs[runs.count - 1].text += p.text
+                runs[runs.count - 1].seconds += p.seconds
+            } else { runs.append(p) }
+        }
+        let told = runs.map { String(format: "\"%@\" %.1f초: %@", $0.text.trimmingCharacters(in: .whitespacesAndNewlines), $0.seconds, $0.label) }
+        // 두뇌는 받은 말들을 " / "로 이어 둔다. 그 표시와 헷갈리지 않게 쉼표로 잇는다.
+        return "(이 말은 한 덩어리로 들렸지만 소리로 재 보니 중간에 목소리가 바뀌었다. " + told.joined(separator: ", ")
+            + (known ? "" : ". 어느 쪽이 사용자인지는 소리로는 알 수 없다.") + ")"
+    }
+
     /// 이 말을 비서에게 넘겨도 되는지. working: 비서가 일을 하고 있는 중인지.
     func accepts(_ samples: [Float], text: String, working: Bool = false, pieces: [Ears.Piece] = []) -> Bool {
         pending = nil
         heardPrint = nil
+        heardMixed = false
+        heardNote = nil
+        heardParts = []
+        heardTally = (nil, 0, 0, 0)
         heardIdle = !working
         heardNamed = Phrases.callsMe(text, name: Prefs.callName)
         let seconds = Double(samples.count) / 16000
         // 멈추라는 말은 누구 목소리든 받는다. 멈추는 것은 틀려도 안전한 쪽이다.
         guard state.mode != "off", let diarizer, !Phrases.isStop(text) else { return true }
         let made = seconds >= Self.shortest ? (try? diarizer.extractSpeakerEmbedding(from: samples)).flatMap { diarizer.validateEmbedding($0) ? $0 : nil } : nil
+        if seconds >= Self.shortest { heardTally.wholes = 1 }
+        // 조각이 여럿이면 한 덩어리 안에서 목소리가 바뀌었는지 본다. 분명히 섞였을 때만 여기서 끝내고, 아니면 아래의 길을 그대로 탄다.
+        if made != nil, pieces.count > 1, mixed(samples, pieces: pieces, whole: made, working: working, with: diarizer) { return true }
         // 주인을 익히는 중이고 일하는 중이면, 아주 짧은 말도 그 일을 시킨 목소리인지 가릴 수 없어 넘기지 않는다.
         if state.mode != "locked", working, made == nil {
             guard fromBoss(nil, text: text, seconds: seconds) else {
@@ -181,16 +363,6 @@ final class Voice {
         skipped = Array((skipped + [(text, print)]).suffix(5))
         return false
     }
-
-    /// 방금 accepts 가 본 덩어리 안에서 목소리가 바뀐 것이 분명했는지. accepts 를 부른 그 흐름 안에서만 그 말의 것이다.
-    private(set) var heardMixed = false
-    /// 그 덩어리의 어느 부분이 누구 목소리인지 적은 한 줄. 섞였을 때만 있다.
-    private(set) var heardNote: String?
-    /// 조각마다 본 것. 조각을 견줘 봤으면 섞이지 않았어도 채운다.
-    struct Part { let text: String; let seconds: Double; let label: String; let distance: Float? }
-    private(set) var heardParts: [Part] = []
-    /// 방금 accepts 의 셈(점검용). 통짜 벡터와 기준의 거리, 특징을 뽑은 횟수, 조각을 보는 데 든 시간.
-    private(set) var heardTally: (whole: Float?, wholes: Int, parts: Int, ms: Double) = (nil, 0, 0, 0)
 
     enum Who { case owner, other, tooShort, undecided }
     private var glance: (at: Date, who: Who) = (.distantPast, .undecided)
@@ -306,10 +478,10 @@ final class Voice {
 
     private var status: String {
         switch state.mode {
-        case "locked": "주인 목소리가 정해져 있어 그 목소리의 말만 전한다. 멈추라는 말과 1초보다 짧은 말, 글로 입력한 말은 누구 것이든 전한다."
+        case "locked": "주인 목소리가 정해져 있어 그 목소리의 말만 전한다. 멈추라는 말과 1초보다 짧은 말, 글로 입력한 말은 누구 것이든 전한다. 한 덩어리에 주인 목소리와 다른 목소리가 섞여 들리면 전하되, 부분마다 누구 목소리인지 붙여 전한다."
         case "off": "사용자가 꺼서 누구의 말이든 전한다." + (state.owner == nil ? "" : " 익혀 둔 주인 목소리는 남아 있다.")
         default: diarizer == nil ? "목소리 구분을 쓸 수 없어 누구의 말이든 전한다."
-            : "주인 목소리를 익히는 중이다. 쉬고 있을 때는 누구의 말이든 전하고, 일하는 중에는 그 일을 시킨 목소리의 말과 '\(Prefs.callName)'(이)라고 부른 말, 멈추라는 말만 전한다. 글로 시킨 일은 처음에 그 이름으로 부른 목소리가 기준이 된다. 일을 시킨 말 \(state.groups.reduce(0) { $0 + $1.asked })번 / \(Self.need)번, 들은 목소리 \(state.groups.count)가지."
+            : "주인 목소리를 익히는 중이다. 쉬고 있을 때는 누구의 말이든 전하고, 일하는 중에는 그 일을 시킨 목소리의 말과 '\(Prefs.callName)'(이)라고 부른 말, 멈추라는 말만 전한다. 글로 시킨 일은 처음에 그 이름으로 부른 목소리가 기준이 된다. 한 덩어리에 목소리가 섞여 들리면 전하되, 부분마다 누구 목소리인지 붙여 전한다. 일을 시킨 말 \(state.groups.reduce(0) { $0 + $1.asked })번 / \(Self.need)번, 들은 목소리 \(state.groups.count)가지."
         }
     }
 

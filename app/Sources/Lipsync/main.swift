@@ -168,10 +168,9 @@ if let path = value("--transcribe") {
                     guard ok else { return }
                     uid += 1
                     voice.mark(uid)
-                    if heed {
-                        voice.verdict(uid, heeded: true)
-                        if state != "locked" { working = true }
-                    }
+                    // 표시가 없는 말은 듣는 담당이 무시한 것으로 알린다.
+                    voice.verdict(uid, heeded: heed)
+                    if heed, state != "locked" { working = true }
                 }
                 try await ears.play(file: URL(filePath: path))
             }
