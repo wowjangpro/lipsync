@@ -36,7 +36,10 @@ final class Voice {
     /// 지금 하는 일을 시킨 목소리. 주인을 아직 익히는 중일 때, 일이 끝날 때까지만 기준으로 쓴다. 파일로 남기지 않는다.
     private var boss: [Float]?
     /// 비서에게 넘겼고 아직 비서에게 한 말인지 가려지지 않은 말들. 그 목소리 특징과 넘긴 때.
-    private var awaiting: [Int: (print: [Float]?, at: Date, idle: Bool)] = [:]
+    private var awaiting: [Int: (print: [Float]?, at: Date, idle: Bool, named: Bool)] = [:]
+    /// 기준 목소리가 일을 시작한 말이나 이름을 부른 말에서 온 것이 아니다. 이름을 부른 말이 받아들여지면 그 목소리로 바꾼다.
+    private var bossSoft = false
+    private var heardNamed = false
     /// 목소리를 가릴 수 없는 짧은 말로 시작된 일이다. 기준이 설 때까지는 모두 받고, 처음 받아들여진 긴 말의 목소리를 기준으로 삼는다.
     private var openStart = false
     /// 방금 들은 말이 쉬고 있을 때 들린 것인지.
@@ -94,6 +97,7 @@ final class Voice {
         if boss != nil { onLog("일이 끝나 일을 시킨 목소리를 잊음") }
         boss = nil
         openStart = false
+        bossSoft = false
     }
 
     /// 주인을 익히는 중에 일하는 동안 들린 말: 그 일을 시킨 목소리이거나 비서의 이름을 부른 말만 넘긴다.
@@ -125,6 +129,7 @@ final class Voice {
         pending = nil
         heardPrint = nil
         heardIdle = !working
+        heardNamed = Phrases.callsMe(text, name: Prefs.callName)
         let seconds = Double(samples.count) / 16000
         // 멈추라는 말은 누구 목소리든 받는다. 멈추는 것은 틀려도 안전한 쪽이다.
         guard state.mode != "off", let diarizer, !Phrases.isStop(text) else { return true }
@@ -249,7 +254,7 @@ final class Voice {
         if let i = pending { sent[uid] = i }
         pending = nil
         // 글로 넣은 말은 목소리가 없어 기준을 세우는 데 쓰지 않는다.
-        if spoken { awaiting[uid] = (heardPrint, Date(), heardIdle) }
+        if spoken { awaiting[uid] = (heardPrint, Date(), heardIdle, heardNamed) }
         heardPrint = nil
         heardIdle = false
         if awaiting.count > 40 { awaiting = awaiting.filter { $0.key > uid - 40 } }
@@ -258,15 +263,23 @@ final class Voice {
 
     /// 비서가 그 말을 자기에게 한 말로 받아들였는지 알려 왔다. 받아들였으면 그 목소리가 일을 시킨 것으로 센다.
     func verdict(_ uid: Int, heeded: Bool) {
-        // 기준이 없을 때 처음 받아들여진 말의 목소리가 그 일을 시킨 목소리다.
-        if let said = awaiting.removeValue(forKey: uid), heeded, boss == nil, state.mode == "learning" {
-            if let print = said.print {
+        if let said = awaiting.removeValue(forKey: uid), heeded, state.mode == "learning" {
+            if boss == nil {
+                // 기준이 없을 때 처음 받아들여진 말의 목소리가 그 일을 시킨 목소리다.
+                if let print = said.print {
+                    boss = print
+                    // 일을 시작한 말도 이름을 부른 말도 아니면 옆 사람 것일 수 있다. 이름을 부른 목소리가 나오면 그쪽으로 바꾼다.
+                    bossSoft = !said.idle && !said.named
+                    openStart = false
+                    onLog("이 말의 목소리를 일을 시킨 목소리로 삼음")
+                } else if said.idle {
+                    openStart = true
+                    onLog("짧은 말로 시작된 일이라 기준 목소리가 설 때까지 모두 받음")
+                }
+            } else if bossSoft, said.named, let print = said.print {
                 boss = print
-                openStart = false
-                onLog("이 말의 목소리를 일을 시킨 목소리로 삼음")
-            } else if said.idle {
-                openStart = true
-                onLog("짧은 말로 시작된 일이라 기준 목소리가 설 때까지 모두 받음")
+                bossSoft = false
+                onLog("이름을 부른 목소리로 일을 시킨 목소리를 바꿈")
             }
         }
         guard let i = sent.removeValue(forKey: uid), heeded, state.mode == "learning", state.groups.indices.contains(i) else { return }

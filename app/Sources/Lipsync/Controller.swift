@@ -58,6 +58,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var lastEsc = Date.distantPast
     private var lastError = ""
     private var replyWatch: AnyCancellable?
+    private var draftWatch: AnyCancellable?
     private var replyFade: Task<Void, Never>?
 
     /// 답을 검은 말풍선으로 띄운다. 이번 일에서 화면을 조작했으면 일하던 창 옆이나 일한 자리에, 아니면 캐릭터 아래에 둔다.
@@ -285,6 +286,12 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         op.hands.watchUser()
         watcher.onFinish = { [weak self] job, outcome in self?.finished(job, outcome) }
         op.onView = { [weak self] d in self?.panel.display = d }
+        // 사용자가 글 칸에 쓰는 동안은 손댄 것으로 보아 비서가 기다린다. 쓰기를 멈추고 비서가 다시 움직일 때는 칸을 닫아 글쇠가 칸으로 가지 않게 한다. 쓰던 글은 남는다.
+        op.onBeforeInput = { [weak self] in
+            guard let self, self.model.typing else { return }
+            self.panel.typing(false)
+        }
+        draftWatch = model.$draft.dropFirst().sink { [weak self] _ in self?.op.hands.userTyped() }
         op.onStep = { [weak self] t in
             guard let self else { return }
             self.model.step = t
@@ -1039,6 +1046,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func toggleSpeaks() { speaks.toggle() }
     @objc private func typeRequest() {
         panel.orderFrontRegardless()
+        op.hands.userTyped()
+        // 빠른 규칙이 누르는 글쇠가 글 칸으로 들어가지 않게 멈춘다.
+        if op.realtime { Task { await op.stopReflex("사용자가 글 칸을 엶") } }
         model.onTyping(true)
     }
     @objc private func togglePanel() { if panel.isVisible { panel.orderOut(nil) } else { panel.orderFrontRegardless() } }

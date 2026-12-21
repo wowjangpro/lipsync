@@ -10,6 +10,8 @@ final class Hands {
     /// 사용자가 마지막으로 손을 댄 때: 글쇠나 마우스 버튼을 눌렀거나, 굴렸거나, 마우스를 일부러 옮겼다.
     /// 커서나 앞쪽 창이 바뀌었을 수 있고, 사용자가 마우스를 쥐고 있다는 뜻이다.
     private(set) var lastUserPress = Date.distantPast
+    /// 사용자가 비서의 글 칸에 글을 쓰고 있다. 다른 프로그램을 쓰는 것과 같이 손댄 것으로 센다.
+    func userTyped() { lastUserPress = Date(); lastUserMove = Date() }
     /// 사용자가 마우스를 옮기기 시작한 자리. 책상이 흔들려 조금 밀린 것과 일부러 옮긴 것을 가른다.
     private var moveFrom = CGPoint.zero
     /// 이만큼 넘게 옮기면 일부러 가져간 것으로 본다(포인트).

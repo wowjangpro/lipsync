@@ -238,6 +238,8 @@ actor Elements {
         for _ in 0..<60 {
             guard let n = node else { break }
             let role = string(n, kAXRoleAttribute)
+            // 요소를 읽었다는 표시. 메뉴처럼 창을 거치지 않는 자리도 읽지 못한 것과 구분한다.
+            if out.isEmpty, !role.isEmpty { out.append("seen:") }
             if role == "AXWebArea" {
                 var v: CFTypeRef?
                 AXUIElementCopyAttributeValue(n, kAXURLAttribute as CFString, &v)
@@ -260,8 +262,8 @@ actor Elements {
         return Self.areas(found)
     }
 
-    /// 초점이 있는 목록에서 지금 골라 둔 항목들의 이름. Finder 에서 무엇을 열려는지 알 때 쓴다. 읽지 못하면 빈 목록.
-    func selectionNames() -> [String] {
+    /// 초점이 있는 목록에서 지금 골라 둔 항목들의 이름. Finder 에서 무엇을 열려는지 알 때 쓴다. 고른 것이 없으면 빈 목록, 읽지 못했으면 nil.
+    func selectionNames() -> [String]? {
         func names(_ e: AXUIElement, _ depth: Int) -> [String] {
             var out = ["AXFilename", kAXTitleAttribute, kAXValueAttribute, kAXDescriptionAttribute].map { Self.string(e, $0) }.filter { !$0.isEmpty }
             guard depth > 0 else { return out }
@@ -271,17 +273,21 @@ actor Elements {
             return out
         }
         var node = Self.element(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute)
+        var read = false
         for _ in 0..<8 {
             guard let n = node else { break }
             for key in [kAXSelectedChildrenAttribute, kAXSelectedRowsAttribute] {
                 var v: CFTypeRef?
                 AXUIElementCopyAttributeValue(n, key as CFString, &v)
-                if let picked = v as? [AXUIElement], !picked.isEmpty { return picked.prefix(20).flatMap { names($0, 3) } }
+                if let picked = v as? [AXUIElement] {
+                    if !picked.isEmpty { return picked.prefix(20).flatMap { names($0, 3) } }
+                    read = true
+                }
             }
             if Self.string(n, kAXRoleAttribute) == "AXWindow" { break }
             node = Self.element(n, kAXParentAttribute)
         }
-        return []
+        return read ? [] : nil
     }
 
     /// 초점이 있는 칸에 지금 들어 있는 글. 비밀번호 칸이면 빈 글.

@@ -52,7 +52,12 @@ enum Prefs {
     }
     /// 글로 시키는 칸을 여는 단축키.
     static var typeKey: (code: Int, mods: Int) {
-        get { (d.object(forKey: "typeKeyCode") as? Int ?? kVK_Space, d.object(forKey: "typeKeyMods") as? Int ?? (controlKey | optionKey | shiftKey)) }
+        get {
+            if let c = d.object(forKey: "typeKeyCode") as? Int, let m = d.object(forKey: "typeKeyMods") as? Int { return (c, m) }
+            // 듣기 단축키를 같은 조합으로 바꿔 둔 사람은 다른 기본값을 쓴다.
+            let usual = (code: kVK_Space, mods: controlKey | optionKey | shiftKey)
+            return hotKey == usual ? (kVK_Return, controlKey | optionKey | shiftKey) : usual
+        }
         set { d.set(newValue.code, forKey: "typeKeyCode"); d.set(newValue.mods, forKey: "typeKeyMods") }
     }
     static var hotKeyLabel: String { label(hotKey) }
@@ -319,14 +324,17 @@ final class SettingsModel: ObservableObject {
             return nil
         }
         // 창을 닫거나 그냥 두면 단축키가 풀린 채 남는다. 잠시 뒤 스스로 그만둔다.
-        Task { [weak self] in
+        recordLimit = Task { [weak self] in
             try? await Task.sleep(for: .seconds(15))
-            self?.endRecording()
+            if !Task.isCancelled { self?.endRecording() }
         }
     }
 
     /// 단축키 받기를 끝내고 걸어 둔 단축키를 다시 건다.
+    private var recordLimit: Task<Void, Never>?
     private func endRecording() {
+        recordLimit?.cancel()
+        recordLimit = nil
         guard let m = monitor else { return }
         NSEvent.removeMonitor(m)
         monitor = nil
