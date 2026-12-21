@@ -22,7 +22,7 @@ enum Prefs {
     }
     /// 사용자가 직접 쓰다가 손을 뗀 뒤 비서가 기다리는 시간.
     static var awaySec: Double {
-        get { d.object(forKey: "awaySec") as? Double ?? 30 }
+        get { d.object(forKey: "awaySec") as? Double ?? 10 }
         set { d.set(newValue, forKey: "awaySec") }
     }
     /// 화면 그림에 일하는 프로그램의 창만 남기고 다른 프로그램의 창은 가릴지.
