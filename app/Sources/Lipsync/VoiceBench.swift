@@ -1,0 +1,1129 @@
+import FluidAudio
+import Foundation
+
+/// 분석 도구의 셈. 파일도 모델도 쓰지 않는다. --self-check 의 첫 부분이 손으로 계산한 값과 견준다.
+enum BenchMath {
+    /// 덩어리의 쓰임. 한 나눔 안에서 한 덩어리는 한 가지 쓰임만 갖는다.
+    enum Role: String { case material, fit, test, anti, none }
+    /// 나눌 덩어리 하나. 주인 묶음인지, 몇째 묶음인지, 등록에 쓸 수 있는지.
+    struct Slot { let owner: Bool, set: Int, enrollable: Bool }
+
+    /// 씨앗이 같으면 같은 차례를 내는 난수. 다시 돌려도 같은 나눔이 나오게 한다.
+    final class Mix {
+        private var state: UInt64
+        init(_ seed: UInt64) { state = seed }
+        func next() -> UInt64 {
+            state &+= 0x9E37_79B9_7F4A_7C15
+            var z = state
+            z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+            z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+            return z ^ (z >> 31)
+        }
+        func below(_ n: Int) -> Int { n > 0 ? Int(next() % UInt64(n)) : 0 }
+        func shuffled<T>(_ items: [T]) -> [T] {
+            var a = items
+            for i in stride(from: a.count - 1, to: 0, by: -1) { a.swapAt(i, below(i + 1)) }
+            return a
+        }
+    }
+
+    static let binNames = ["1초 미만", "1~2초", "2~4초", "4초 이상"]
+
+    /// 비율의 95% 윌슨 구간. 0 이나 1 둘레에서도 무너지지 않는다. 분모가 0 이면 nil.
+    static func wilson(_ k: Int, _ n: Int) -> (lo: Double, hi: Double)? {
+        guard n > 0 else { return nil }
+        let z = 1.959963984540054, count = Double(n), p = Double(k) / Double(n)
+        let scale = 1 + z * z / count
+        let center = (p + z * z / (2 * count)) / scale
+        let half = z * (p * (1 - p) / count + z * z / (4 * count * count)).squareRoot() / scale
+        return (max(0, center - half), min(1, center + half))
+    }
+
+    /// 개수가 짝수면 가운데 둘의 평균.
+    static func median(_ v: [Double]) -> Double? { quantile(v, 0.5) }
+
+    /// 작은 것부터 늘어놓고 그 자리의 값. 두 값 사이면 그 사이를 잇는다.
+    static func quantile(_ v: [Double], _ p: Double) -> Double? {
+        guard !v.isEmpty else { return nil }
+        let s = v.sorted(), at = p * Double(s.count - 1)
+        let low = Int(at.rounded(.down)), high = min(low + 1, s.count - 1)
+        return s[low] + (s[high] - s[low]) * (at - Double(low))
+    }
+
+    /// 길이 구간. 길이는 표본 수 ÷ 16000 이고, 정확히 1초, 2초, 4초는 위 구간에 든다.
+    static func bin(_ samples: Int) -> Int { samples < 16000 ? 0 : samples < 32000 ? 1 : samples < 64000 ? 2 : 3 }
+
+    /// 갈린 것이 a 대 b 일 때, 두 쪽이 반반이라면 이만큼 치우칠 확률(양쪽).
+    static func signTest(_ a: Int, _ b: Int) -> Double {
+        let n = a + b
+        guard n > 0 else { return 1 }
+        var term = pow(0.5, Double(n)), sum = 0.0
+        for i in 0...min(a, b) {
+            sum += term
+            term = term * Double(n - i) / Double(i + 1)
+        }
+        return min(1, 2 * sum)
+    }
+
+    /// 점수가 한계값보다 작아야 주인이다. 앱의 판정(d < limit)과 같은 꼴.
+    static func owns(_ score: Float, _ limit: Float) -> Bool { score < limit }
+
+    /// 주인을 남으로 넘긴 수와 남을 주인으로 받은 수.
+    static func tally(owner: [Float], other: [Float], _ limit: Float) -> (miss: Int, accept: Int) {
+        (owner.filter { !owns($0, limit) }.count, other.filter { owns($0, limit) }.count)
+    }
+
+    /// 백분의 일 눈금의 한계값.
+    static func mark(_ i: Int) -> Float { Float(Double(i) / 100) }
+
+    /// 규칙 1: 두 틀림 비율의 합이 가장 작은 눈금. 같은 것이 여럿이면 기준점에 가장 가까운 것, 그것도 같으면 작은 쪽.
+    static func rule1(owner: [Float], other: [Float], lo: Int, hi: Int, anchor: Float) -> Float? {
+        guard !owner.isEmpty, !other.isEmpty, lo <= hi else { return nil }
+        var best: (cost: Int, far: Double, at: Int)?
+        for i in lo...hi {
+            let t = tally(owner: owner, other: other, mark(i))
+            // 두 비율의 합을 같은 분모로 통분한 분자. 소수로 견주지 않아 같은 값이 정확히 같게 나온다.
+            let cost = t.miss * other.count + t.accept * owner.count
+            let far = (abs(Double(i) / 100 - Double(anchor)) * 1_000_000).rounded()
+            if let b = best, (b.cost, b.far) <= (cost, far) { continue }
+            best = (cost, far, i)
+        }
+        return best.map { mark($0.at) }
+    }
+
+    /// 규칙 2: 맞춤의 남을 하나도 받지 않는 가장 큰 눈금. 범위 안에 없으면 범위의 가장 작은 눈금을 주고 found 가 거짓이다.
+    static func rule2(other: [Float], lo: Int, hi: Int) -> (limit: Float, found: Bool)? {
+        guard !other.isEmpty, lo <= hi else { return nil }
+        for i in (lo...hi).reversed() where tally(owner: [], other: other, mark(i)).accept == 0 { return (mark(i), true) }
+        return (mark(lo), false)
+    }
+
+    /// 덩어리마다 쓰임을 매긴다. slots 는 녹음된 차례다. mix 가 없으면 시간순 나눔, 있으면 무작위 나눔.
+    /// 주인: 등록할 수 있는 것 가운데 b 개가 기준 재료, 나머지는 묶음마다 반씩 맞춤과 재기.
+    /// 주변: 묶음이 셋 이상이면 묶음 단위로 반대 기준, 맞춤, 나머지 재기. 둘이면 한 묶음은 반대 기준, 다른 묶음을 반씩. 하나면 시간순 세 토막.
+    static func assign(_ slots: [Slot], b: Int, mix: Mix?) -> (roles: [Role], material: [Int]) {
+        var roles = Array(repeating: Role.none, count: slots.count)
+        let can = slots.indices.filter { slots[$0].owner && slots[$0].enrollable }
+        let material = Array((mix?.shuffled(can) ?? can).prefix(b))
+        for i in material { roles[i] = .material }
+        func sets(owner: Bool) -> [Int] {
+            var seen: [Int] = []
+            for s in slots where s.owner == owner && !seen.contains(s.set) { seen.append(s.set) }
+            return seen
+        }
+        func members(_ set: Int, owner: Bool) -> [Int] { slots.indices.filter { slots[$0].owner == owner && slots[$0].set == set && roles[$0] != .material } }
+        func halve(_ items: [Int]) {
+            let order = mix?.shuffled(items) ?? items
+            for (n, i) in order.enumerated() { roles[i] = n < order.count / 2 ? .fit : .test }
+        }
+        for set in sets(owner: true) { halve(members(set, owner: true)) }
+        let around = sets(owner: false)
+        let order = mix?.shuffled(around) ?? around
+        if order.count >= 3 {
+            for (n, set) in order.enumerated() {
+                for i in members(set, owner: false) { roles[i] = n == 0 ? .anti : n == 1 ? .fit : .test }
+            }
+        } else if order.count == 2 {
+            for i in members(order[0], owner: false) { roles[i] = .anti }
+            halve(members(order[1], owner: false))
+        } else if let only = order.first {
+            let items = members(only, owner: false)
+            let turn = mix?.shuffled([Role.anti, .fit, .test]) ?? [.anti, .fit, .test]
+            for (n, i) in items.enumerated() { roles[i] = turn[n < items.count / 3 ? 0 : n < items.count * 2 / 3 ? 1 : 2] }
+        }
+        return (roles, material)
+    }
+
+    /// 셈을 손으로 계산한 값과 견준다. 틀린 것의 이름을 준다.
+    static func check() -> (count: Int, failed: [String]) {
+        var count = 0, failed: [String] = []
+        func expect(_ name: String, _ ok: Bool) {
+            count += 1
+            if !ok { failed.append(name) }
+        }
+        func near(_ a: Double?, _ b: Double) -> Bool { a.map { abs($0 - b) < 0.00005 } ?? false }
+
+        // 윌슨 구간. 20개 중 0개의 위쪽 끝은 약 16%, 30개 중 0개는 약 11%.
+        expect("윌슨 0/20", near(wilson(0, 20)?.lo, 0) && near(wilson(0, 20)?.hi, 0.16113))
+        expect("윌슨 0/30", near(wilson(0, 30)?.hi, 0.11351))
+        expect("윌슨 5/10", near(wilson(5, 10)?.lo, 0.23659) && near(wilson(5, 10)?.hi, 0.76341))
+        expect("윌슨 1/10", near(wilson(1, 10)?.lo, 0.01788) && near(wilson(1, 10)?.hi, 0.40415))
+        expect("윌슨 3/40", near(wilson(3, 40)?.lo, 0.02584) && near(wilson(3, 40)?.hi, 0.19864))
+        expect("윌슨 30/30", near(wilson(30, 30)?.lo, 0.88649) && near(wilson(30, 30)?.hi, 1))
+        expect("윌슨 분모 0", wilson(0, 0) == nil)
+
+        // 중간값. 짝수 개면 가운데 둘의 평균.
+        expect("중간값 홀수", median([3, 1, 2]) == 2)
+        expect("중간값 짝수", median([4, 1, 3, 2]) == 2.5)
+        expect("중간값 하나", median([7]) == 7)
+        expect("중간값 없음", median([]) == nil)
+        expect("5% 자리", near(quantile([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 0.05), 0.5))
+        expect("95% 자리", near(quantile([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 0.95), 9.5))
+
+        // 길이 구간의 경계. 정확히 1초, 2초, 4초는 위 구간에 든다.
+        expect("구간 1초 바로 아래", bin(15999) == 0)
+        expect("구간 정확히 1초", bin(16000) == 1)
+        expect("구간 2초 바로 아래", bin(31999) == 1)
+        expect("구간 정확히 2초", bin(32000) == 2)
+        expect("구간 4초 바로 아래", bin(63999) == 2)
+        expect("구간 정확히 4초", bin(64000) == 3)
+
+        // 부호 검정(양쪽). 모두 한쪽인 5개는 0.0625, 6개는 0.03125.
+        expect("부호 검정 5:0", near(signTest(5, 0), 0.0625))
+        expect("부호 검정 0:6", near(signTest(0, 6), 0.03125))
+        expect("부호 검정 3:3", near(signTest(3, 3), 1))
+        expect("부호 검정 1:7", near(signTest(1, 7), 0.0703125))
+        expect("부호 검정 0:0", near(signTest(0, 0), 1))
+
+        // 한계값에 꼭 걸친 거리는 주인이 아니다(앱의 d < limit 과 같다).
+        expect("한계값에 걸침", !owns(0.45, 0.45) && owns(0.4499, 0.45) && !owns(.infinity, 0.45))
+        let t = tally(owner: [0.1, 0.45, 0.5], other: [0.44, 0.45], 0.45)
+        expect("틀림 세기", t.miss == 2 && t.accept == 1)
+        expect("눈금", mark(45) == Float(0.45) && mark(-50) == Float(-0.5) && mark(30) == Float(0.3))
+
+        // 규칙 1: 두 틀림 비율의 합이 가장 작은 눈금. 같으면 기준점에 가까운 것, 그것도 같으면 작은 쪽.
+        expect("규칙 1 갈림이 뚜렷함", rule1(owner: [0.10, 0.20, 0.30], other: [0.50, 0.60, 0.90], lo: 25, hi: 70, anchor: 0.45) == mark(45))
+        expect("규칙 1 기준점 밖", rule1(owner: [0.10, 0.20], other: [0.30, 0.80], lo: 25, hi: 70, anchor: 0.45) == mark(30))
+        expect("규칙 1 겹침", rule1(owner: [0.20, 0.50, 0.60], other: [0.40, 0.55, 0.80], lo: 25, hi: 70, anchor: 0.45) == mark(40))
+        expect("규칙 1 같은 거리면 작은 쪽", rule1(owner: [0.20, 0.49, 0.60], other: [0.40, 0.55, 0.80], lo: 25, hi: 70, anchor: 0.45) == mark(40))
+        expect("규칙 1 차의 눈금", rule1(owner: [-0.60, -0.30], other: [0.20, 0.40], lo: -50, hi: 50, anchor: 0) == mark(0))
+        expect("규칙 1 자료 없음", rule1(owner: [], other: [0.5], lo: 25, hi: 70, anchor: 0.45) == nil && rule1(owner: [0.1], other: [], lo: 25, hi: 70, anchor: 0.45) == nil)
+
+        // 규칙 2: 맞춤의 남을 하나도 받지 않는 가장 큰 눈금. 없으면 범위의 가장 작은 눈금.
+        let a = rule2(other: [0.50, 0.60], lo: 25, hi: 70)
+        expect("규칙 2", a?.limit == mark(50) && a?.found == true)
+        let b = rule2(other: [0.10], lo: 25, hi: 70)
+        expect("규칙 2 범위 안에 없음", b?.limit == mark(25) && b?.found == false)
+        let c = rule2(other: [0.90], lo: 25, hi: 70)
+        expect("규칙 2 모두 멂", c?.limit == mark(70) && c?.found == true)
+        expect("규칙 2 자료 없음", rule2(other: [], lo: 25, hi: 70) == nil)
+
+        // 나눔: 시간순. 재료는 등록할 수 있는 처음 B 개, 나머지는 묶음마다 앞 절반이 맞춤, 뒤 절반이 재기.
+        func owners(_ n: Int, set: Int = 0, _ can: Bool = true) -> [Slot] { Array(repeating: Slot(owner: true, set: set, enrollable: can), count: n) }
+        func others(_ n: Int, set: Int) -> [Slot] { Array(repeating: Slot(owner: false, set: set, enrollable: true), count: n) }
+        func roles(_ s: [Slot], b: Int = 3) -> String { assign(s, b: b, mix: nil).roles.map { String($0.rawValue.prefix(1)) }.joined() }
+        expect("나눔 주인 열 개", roles(owners(10)) == "mmmffftttt")
+        expect("나눔 짧은 주인은 재료가 아님", roles(owners(1, false) + owners(4)) == "fmmmt")
+        expect("나눔 주인 두 묶음", roles(owners(7) + owners(4, set: 1)) == "mmmfftt" + "fftt")
+        expect("나눔 재료의 차례", assign(owners(1, false) + owners(4), b: 3, mix: nil).material == [1, 2, 3])
+        // 주변 묶음이 셋 이상이면 묶음 단위로, 둘이면 한 묶음을 반씩, 하나면 시간순 세 토막.
+        expect("나눔 주변 네 묶음", roles(others(2, set: 5) + others(2, set: 6) + others(1, set: 7) + others(2, set: 8), b: 0) == "aaffttt")
+        expect("나눔 주변 두 묶음", roles(others(3, set: 5) + others(5, set: 6), b: 0) == "aaaffttt")
+        expect("나눔 주변 한 묶음", roles(others(7, set: 5), b: 0) == "aaffttt")
+        expect("나눔 주변 없음", roles(owners(5)) == "mmmft")
+        // 무작위 나눔: 모든 덩어리가 쓰임 하나씩, 재료는 등록할 수 있는 것 B 개, 같은 씨앗이면 같은 나눔.
+        let slots = owners(2, false) + owners(11) + owners(6, set: 1) + others(9, set: 2) + others(8, set: 3)
+        let one = assign(slots, b: 4, mix: Mix(7)), same = assign(slots, b: 4, mix: Mix(7)), other = assign(slots, b: 4, mix: Mix(8))
+        let whole = one.roles.count == slots.count
+        func halved(_ r: Range<Int>) -> Bool {
+            let gap = one.roles[r].filter { $0 == .test }.count - one.roles[r].filter { $0 == .fit }.count
+            return gap == 0 || gap == 1
+        }
+        expect("무작위 나눔 쓰임 하나씩", whole && !one.roles.contains(.none))
+        expect("무작위 나눔 재료", whole && one.material.count == 4 && Set(one.material).count == 4 && one.roles.filter { $0 == .material }.count == 4
+            && one.material.allSatisfy { slots.indices.contains($0) && slots[$0].enrollable && slots[$0].owner && one.roles[$0] == .material })
+        expect("무작위 나눔 주인은 묶음마다 반씩", whole && halved(0..<13) && halved(13..<19) && !one.roles[..<19].contains(.anti))
+        let first = whole ? Array(one.roles[19..<28]) : [], second = whole ? Array(one.roles[28...]) : []
+        func split(_ r: [Role], _ fit: Int, _ test: Int) -> Bool { r.filter { $0 == .fit }.count == fit && r.filter { $0 == .test }.count == test && r.count == fit + test }
+        expect("무작위 나눔 주변 두 묶음", whole && ((first.allSatisfy { $0 == .anti } && split(second, 4, 4)) || (second.allSatisfy { $0 == .anti } && split(first, 4, 5))))
+        expect("무작위 나눔 같은 씨앗", one.roles == same.roles && one.material == same.material)
+        expect("무작위 나눔 다른 씨앗", one.roles != other.roles || one.material != other.material)
+        return (count, failed)
+    }
+}
+
+
+/// 분자와 분모를 그대로 들고 다니는 비율. 범위는 95% 윌슨 구간이고, 분모가 0 이면 0% 가 아니라 "재지 못함"이다.
+struct BenchRate {
+    let k: Int, n: Int
+    /// 분모가 이보다 작으면 믿기 어렵다. 30개 가운데 0개여도 위쪽 끝이 약 11% 라, 그보다 적으면 틀림 없음과 열에 하나 틀림을 가를 수 없다.
+    static let few = 30
+    var value: Double? { n > 0 ? Double(k) / Double(n) : nil }
+    var text: String {
+        guard let v = value, let w = BenchMath.wilson(k, n) else { return "재지 못함" }
+        return String(format: "%d/%d %.1f%% [%.1f~%.1f%%]", k, n, 100 * v, 100 * w.lo, 100 * w.hi) + (n < Self.few ? " (믿기 어려움)" : "")
+    }
+    var json: [String: Any] {
+        let w = BenchMath.wilson(k, n)
+        return ["k": k, "n": n, "rate": benchNumber(value), "lo": benchNumber(w?.lo), "hi": benchNumber(w?.hi), "weak": n < Self.few]
+    }
+}
+
+/// 기계가 읽을 파일에 넣는 수. 잴 수 없는 값은 빈 값으로 둔다.
+func benchNumber(_ x: Double?) -> Any {
+    guard let x, x.isFinite else { return NSNull() }
+    return (x * 1_000_000).rounded() / 1_000_000
+}
+
+func benchNumber(_ x: Float?) -> Any { benchNumber(x.map(Double.init)) }
+
+/// 녹음 폴더를 읽어 목소리 구분이 주인과 남을 얼마나 가르는지 잰다. 화면도 마이크도 쓰지 않는다.
+/// 특징 뽑기와 거리, 기준 합치기는 Voice 의 것을 쓴다. Voice 를 만들지 않아 voice.json 에 닿지 않는다(--self-check 의 둘째 부분만 빼고).
+@MainActor
+final class VoiceBench {
+    typealias Role = BenchMath.Role
+
+    struct Group {
+        let name: String, kind: String
+        /// 이 묶음의 첫 판이 시작된 시각. 묶음의 차례를 정한다.
+        let started: Double
+        let sessions: [ClipStore.Session]
+    }
+
+    struct Item {
+        let set: Int
+        let kind: String
+        let line: ClipStore.Clip
+        let path: String
+        /// 사용자가 들어 보고 exclude.txt 에 적어 뺀 덩어리.
+        var excluded = false
+        /// 덩어리 전체에서 뽑은 특징. 짧거나 뽑지 못했으면 nil.
+        var print: [Float]?
+        /// 앞 1.0초, 1.5초, 2.0초에서 뽑은 특징.
+        var heads: [[Float]?] = [nil, nil, nil]
+        var stop = false
+        var flags: [String] = []
+        var seconds: Double { Double(line.samples) / 16000 }
+        var bin: Int { BenchMath.bin(line.samples) }
+        var name: String { line.file }
+    }
+
+    /// 기준 하나. 평균 기준과, 그 평균을 낸 덩어리들.
+    struct Base {
+        let label: String
+        let ref: [Float]
+        let members: [Int]
+        let skipped: [Int]
+    }
+
+    /// 견줄 방식 한 줄. score 는 점수의 종류(0 평균 기준과의 거리, 1 여러 기준 가운데 가장 가까운 거리, 2 평균 기준과의 거리 - 가장 가까운 반대 기준과의 거리), rule 은 한계값을 정하는 법(0 그대로, 1 규칙 1, 2 규칙 2).
+    struct Plan { let key: String, title: String, score: Int, rule: Int }
+
+    struct Row {
+        let plan: Plan
+        var limit: Float?
+        var note = ""
+        /// 재기 덩어리마다 주인으로 봤는지.
+        var ownerSays: [Bool] = [], otherSays: [Bool] = []
+        var miss: Int { ownerSays.filter { !$0 }.count }
+        var accept: Int { otherSays.filter { $0 }.count }
+    }
+
+    struct Eval {
+        var scores: [[Float?]]
+        var rows: [Row]
+        /// 가릴 수 있는 재기 덩어리와, 가릴 수 없는 재기 덩어리의 수.
+        var testOwners: [Int], testOthers: [Int]
+        var blindOwners: Int, blindOthers: Int
+        var fitOwners: Int, fitOthers: Int, antis: Int
+    }
+
+    /// 무작위 나눔 한 번에서 방식 하나가 낸 수.
+    struct Tally { let limit: Float?, miss: Int, owners: Int, accept: Int, others: Int, blindOwners: Int, blindOthers: Int }
+
+    static let headSamples = [16000, 24000, 32000]
+    static let headNames = ["1.0초", "1.5초", "2.0초"]
+    /// 한계값을 훑는 범위(백분의 일 눈금). 거리 점수는 0.25~0.70, 거리의 차는 -0.50~0.50.
+    static func range(_ score: Int) -> (lo: Int, hi: Int) { score == 2 ? (-50, 50) : (25, 70) }
+
+    let root: URL
+    let limit = Voice.benchLimit
+    let shortest = Voice.benchShortest
+    var plans: [Plan] { [
+        Plan(key: "now", title: String(format: "지금 (평균 기준, 한계 %.2f)", limit), score: 0, rule: 0),
+        Plan(key: "fit1", title: "(다) 맞춘 한계값, 규칙 1", score: 0, rule: 1),
+        Plan(key: "fit2", title: "(다) 맞춘 한계값, 규칙 2", score: 0, rule: 2),
+        Plan(key: "multi", title: String(format: "(나) 여러 기준, 한계 %.2f 그대로", limit), score: 1, rule: 0),
+        Plan(key: "multi1", title: "(나) 여러 기준, 규칙 1", score: 1, rule: 1),
+        Plan(key: "multi2", title: "(나) 여러 기준, 규칙 2", score: 1, rule: 2),
+        Plan(key: "anti", title: "(가) 반대 기준, 한계 0", score: 2, rule: 0),
+        Plan(key: "anti1", title: "(가) 반대 기준, 규칙 1", score: 2, rule: 1),
+        Plan(key: "anti2", title: "(가) 반대 기준, 규칙 2", score: 2, rule: 2),
+    ] }
+
+    var sets: [Group] = []
+    var items: [Item] = []
+    var warnings: [String] = []
+    /// 묶음마다 exclude.txt 로 뺀 수.
+    var excluded: [String: Int] = [:]
+    /// 덩어리 사이의 거리. 주인과 주변 덩어리 쪽만 채운다.
+    private var gap: [Float] = []
+    private var decidable: [Bool] = []
+    private var enrollable: [Bool] = []
+    /// 쓰임을 매기는 덩어리(주인과 주변 묶음의, 빼지 않은 것). 녹음된 차례.
+    private var active: [Int] = []
+    private var out: [String] = []
+
+    init(root: URL) { self.root = root }
+
+    private func say(_ line: String = "") { out.append(line) }
+
+    /// 이 덩어리를 거리로 가릴 수 없는 까닭. 앱은 이런 말을 주인이 정해진 뒤에도 누구 것이든 받는다. 가릴 수 있으면 빈 글.
+    func cause(_ i: Int) -> String {
+        let c = items[i]
+        if c.stop { return "멈추라는 말" }
+        if c.seconds < shortest { return "짧음" }
+        return c.print == nil ? "특징 무효" : ""
+    }
+
+    // MARK: - 읽기
+
+    func load() {
+        let fm = FileManager.default
+        var found: [(group: Group, folder: URL, clips: [ClipStore.Clip])] = []
+        let folders = ((try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []).sorted { $0.lastPathComponent < $1.lastPathComponent }
+        for folder in folders {
+            guard let data = try? Data(contentsOf: folder.appending(path: "set.json")) else { continue }
+            let name = folder.lastPathComponent
+            guard let info = try? JSONDecoder().decode(ClipStore.SetInfo.self, from: data), ClipStore.kinds.contains(info.kind) else {
+                warnings.append("묶음 \(name) 의 set.json 을 읽지 못해 이 묶음을 뺌")
+                continue
+            }
+            let sessions = ClipStore.lines(ClipStore.Session.self, at: folder.appending(path: "sessions.jsonl")).rows
+            let clips = ClipStore.lines(ClipStore.Clip.self, at: folder.appending(path: "clips.jsonl"))
+            if clips.broken > 0 { warnings.append("묶음 \(name) 의 clips.jsonl 에서 읽지 못한 줄 \(clips.broken)개") }
+            let started = sessions.map(\.started).min() ?? clips.rows.map(\.at).min() ?? .greatestFiniteMagnitude
+            found.append((Group(name: name, kind: info.kind, started: started, sessions: sessions), folder, clips.rows))
+        }
+        // 녹음된 차례: 묶음은 첫 판이 시작된 시각 순, 묶음 안에서는 덩어리를 넘겨받은 시각 순.
+        found.sort { ($0.group.started, $0.group.name) < ($1.group.started, $1.group.name) }
+        sets = found.map(\.group)
+
+        var skip: Set<String> = []
+        if let text = try? String(contentsOf: root.appending(path: "exclude.txt"), encoding: .utf8) {
+            for line in text.split(separator: "\n") {
+                let t = line.trimmingCharacters(in: .whitespaces)
+                guard !t.isEmpty, !t.hasPrefix("#") else { continue }
+                let parts = t.split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "/" }).map(String.init)
+                guard parts.count == 2 else {
+                    warnings.append("exclude.txt 의 줄을 읽지 못함(묶음 이름과 소리 파일 이름을 한 줄에 적는다): \(t)")
+                    continue
+                }
+                skip.insert(parts[0] + "/" + parts[1])
+            }
+        }
+        var used: Set<String> = []
+        for (s, f) in found.enumerated() {
+            for line in f.clips.sorted(by: { ($0.at, $0.index) < ($1.at, $1.index) }) {
+                var item = Item(set: s, kind: f.group.kind, line: line, path: f.folder.appending(path: line.file).path)
+                let key = f.group.name + "/" + line.file
+                if skip.contains(key) {
+                    item.excluded = true
+                    used.insert(key)
+                    excluded[f.group.name, default: 0] += 1
+                }
+                items.append(item)
+            }
+        }
+        for key in skip.subtracting(used).sorted() { warnings.append("exclude.txt 에 있는데 녹음에 없음: \(key)") }
+        let echo = Set(sets.flatMap(\.sessions).filter { $0.mode == "mic" }.compactMap(\.echoOn))
+        if echo.count > 1 { warnings.append("스피커 소리 걸러내기를 켠 판과 끈 판이 한 분석에 섞였음. 마이크 소리의 결이 달라 분포가 벌어질 수 있다") }
+    }
+
+    /// 덩어리마다 특징을 한 번씩만 뽑아 둔다. 그 뒤의 모든 나눔과 표는 벡터 셈뿐이다.
+    func extract(with diarizer: DiarizerManager) {
+        var kept: [Item] = []
+        let begin = Date()
+        for (n, var item) in items.enumerated() {
+            if n % 50 == 0 { FileHandle.standardError.write(Data("특징 뽑는 중 \(n)/\(items.count)\n".utf8)) }
+            guard !item.excluded else { kept.append(item); continue }
+            // 남긴 소리가 기록과 다르면 그 덩어리는 믿을 수 없다. 빼고 경고에 적는다.
+            guard let samples = try? ClipStore.readSound(URL(filePath: item.path)) else {
+                warnings.append("\(sets[item.set].name)/\(item.name): 소리 파일을 읽지 못해 뺌")
+                continue
+            }
+            guard samples.count == item.line.samples else {
+                warnings.append("\(sets[item.set].name)/\(item.name): 읽은 표본 수(\(samples.count))가 기록(\(item.line.samples))과 달라 뺌")
+                continue
+            }
+            item.stop = Phrases.isStop(item.line.text)
+            item.print = Voice.benchPrint(samples, atLeast: shortest, with: diarizer)
+            for (h, count) in Self.headSamples.enumerated() where samples.count >= count {
+                item.heads[h] = Voice.benchPrint(Array(samples.prefix(count)), atLeast: shortest, with: diarizer)
+            }
+            // 눈여겨볼 덩어리. 앱에서도 그렇게 잘리므로 빼지 않고 표시만 한다.
+            if item.seconds >= 4.30, item.seconds <= 4.40 { item.flags.append("4.35초 둘레") }
+            if item.seconds >= 24 { item.flags.append("24초 이상") }
+            if item.seconds > 10 { item.flags.append("10초 초과") }
+            if item.seconds < shortest, item.line.text.filter({ $0.isLetter || $0.isNumber }).count >= 8 { item.flags.append("짧은데 글이 김") }
+            kept.append(item)
+        }
+        items = kept
+        FileHandle.standardError.write(Data(String(format: "특징 뽑기 끝 (%.1f초)\n", Date().timeIntervalSince(begin)).utf8))
+    }
+
+    private func prepare() {
+        let n = items.count
+        decidable = items.indices.map { !items[$0].excluded && cause($0).isEmpty }
+        enrollable = items.indices.map { !items[$0].excluded && items[$0].print != nil && items[$0].seconds >= Voice.benchEnrollSeconds }
+        active = items.indices.filter { !items[$0].excluded && items[$0].kind != "mixed" }
+        gap = Array(repeating: .infinity, count: n * n)
+        for j in active {
+            guard let b = items[j].print else { continue }
+            for i in 0..<n {
+                guard let a = items[i].print else { continue }
+                gap[i * n + j] = Voice.benchDistance(a, b)
+            }
+        }
+    }
+
+    /// 재료를 차례로 앱의 등록 규칙에 넣는다: 1.5초 이상이고, 첫 문장과 0.4 넘게 멀면 버리고, 몫 1/2, 1/3, ... 으로 합친다.
+    /// upTo 가 있으면 그만큼 받아들여졌을 때 멈춘다(앱의 등록은 3문장). 3개가 안 되면 nil.
+    func enroll(_ material: [Int], upTo: Int?, label: String) -> Base? {
+        var taken: [Int] = [], skipped: [Int] = []
+        for i in material {
+            guard enrollable[i], let print = items[i].print else { skipped.append(i); continue }
+            if let first = taken.first, let p = items[first].print, Voice.benchDistance(p, print) > Voice.benchEnrollFar { skipped.append(i); continue }
+            taken.append(i)
+            if taken.count == upTo { break }
+        }
+        guard taken.count >= Voice.sentences.count, let first = items[taken[0]].print else { return nil }
+        var ref = first
+        for (n, i) in taken.enumerated().dropFirst() {
+            guard let p = items[i].print else { continue }
+            ref = Voice.benchBlend(ref, p, 1 / Float(n + 1))
+        }
+        return Base(label: label, ref: ref, members: taken, skipped: skipped)
+    }
+
+    /// 한 나눔에서 한 기준으로 모든 방식을 돌린다. 한계값은 맞춤 덩어리에서만 고르고 재기 덩어리에서 센다.
+    func evaluate(_ roles: [Role], _ base: Base) -> Eval {
+        let n = items.count
+        func pick(_ role: Role, owner: Bool, clear: Bool) -> [Int] {
+            active.filter { roles[$0] == role && (items[$0].kind == "owner") == owner && decidable[$0] == clear }
+        }
+        let antis = pick(.anti, owner: false, clear: true)
+        var scores = [[Float?]](repeating: [Float?](repeating: nil, count: n), count: 3)
+        for i in 0..<n {
+            guard !items[i].excluded, let print = items[i].print else { continue }
+            let now = Voice.benchDistance(base.ref, print)
+            scores[0][i] = now
+            scores[1][i] = base.members.map { gap[i * n + $0] }.min()
+            if let nearest = antis.map({ gap[i * n + $0] }).min() { scores[2][i] = now - nearest }
+        }
+        let fitOwners = pick(.fit, owner: true, clear: true), fitOthers = pick(.fit, owner: false, clear: true)
+        let testOwners = pick(.test, owner: true, clear: true), testOthers = pick(.test, owner: false, clear: true)
+        let rows = plans.map { plan -> Row in
+            var row = Row(plan: plan)
+            let s = scores[plan.score]
+            func of(_ ids: [Int]) -> [Float] { ids.map { s[$0] ?? .infinity } }
+            if plan.score == 2, antis.isEmpty {
+                row.note = "반대 기준 덩어리가 없어 재지 못함"
+                return row
+            }
+            let range = Self.range(plan.score), anchor: Float = plan.score == 2 ? 0 : limit
+            if plan.rule == 0 {
+                row.limit = anchor
+            } else if fitOwners.isEmpty || fitOthers.isEmpty {
+                row.note = "맞춤 덩어리가 없어 재지 못함"
+            } else if plan.rule == 1 {
+                row.limit = BenchMath.rule1(owner: of(fitOwners), other: of(fitOthers), lo: range.lo, hi: range.hi, anchor: anchor)
+            } else if let found = BenchMath.rule2(other: of(fitOthers), lo: range.lo, hi: range.hi) {
+                row.limit = found.limit
+                if !found.found { row.note = "남을 받지 않는 값이 범위 안에 없어 범위의 가장 작은 값" }
+            }
+            if let l = row.limit {
+                row.ownerSays = of(testOwners).map { BenchMath.owns($0, l) }
+                row.otherSays = of(testOthers).map { BenchMath.owns($0, l) }
+            }
+            return row
+        }
+        return Eval(scores: scores, rows: rows, testOwners: testOwners, testOthers: testOthers,
+                    blindOwners: pick(.test, owner: true, clear: false).count, blindOthers: pick(.test, owner: false, clear: false).count,
+                    fitOwners: fitOwners.count, fitOthers: fitOthers.count, antis: antis.count)
+    }
+
+    /// 쓰임을 매길 덩어리들을 녹음된 차례로. 나눔 함수에 넘긴다.
+    private var slots: [BenchMath.Slot] { active.map { BenchMath.Slot(owner: items[$0].kind == "owner", set: items[$0].set, enrollable: enrollable[$0]) } }
+
+    /// 나눔 함수가 준 쓰임을 덩어리 번호로 옮긴다.
+    private func spread(_ roles: [Role]) -> [Role] {
+        var all = Array(repeating: Role.none, count: items.count)
+        for (n, i) in active.enumerated() where n < roles.count { all[i] = roles[n] }
+        return all
+    }
+}
+
+// MARK: - 재기와 결과 내기
+
+extension VoiceBench.Tally {
+    /// 차례로 표 1 의 주인 놓침과 남 받음, 표 2 의 주인 놓침과 남 받음.
+    /// 표 2 는 가릴 수 없어 앱이 누구 것이든 받는 재기 덩어리를 "받음"으로 더한 것이다.
+    var rates: [BenchRate] {
+        guard limit != nil else { return Array(repeating: BenchRate(k: 0, n: 0), count: 4) }
+        return [BenchRate(k: miss, n: owners), BenchRate(k: accept, n: others),
+                BenchRate(k: miss, n: owners + blindOwners), BenchRate(k: accept + blindOthers, n: others + blindOthers)]
+    }
+}
+
+extension VoiceBench {
+    static func run(root: URL, _ o: VoiceTools.Options) async -> Never {
+        if o.selfCheck { await selfCheck(root: root) }
+        var isFolder: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: root.path, isDirectory: &isFolder), isFolder.boolValue else { VoiceTools.refuse("녹음 폴더 \(root.path) 이 없음") }
+        let bench = VoiceBench(root: root)
+        bench.load()
+        guard bench.items.contains(where: { $0.kind == "owner" && !$0.excluded }) else { VoiceTools.fail("주인 묶음(--kind owner)의 덩어리가 없어 기준을 세울 수 없음") }
+        let diarizer: DiarizerManager
+        do { diarizer = try await Voice.benchDiarizer() } catch { VoiceTools.fail("목소리 구분 모델을 준비하지 못함: \(error.localizedDescription)") }
+        bench.extract(with: diarizer)
+        bench.analyze(seed: o.seed, rounds: o.rounds)
+    }
+
+    private struct Cell {
+        var count = 0, blind = 0, wrong = 0
+        var gaps: [Double] = []
+    }
+
+    private func tally(_ row: Row, _ e: Eval) -> Tally {
+        Tally(limit: row.limit, miss: row.miss, owners: e.testOwners.count, accept: row.accept, others: e.testOthers.count, blindOwners: e.blindOwners, blindOthers: e.blindOthers)
+    }
+
+    /// 전체와 길이 구간 넷. 가릴 수 있는 덩어리의 거리와 지금 방식으로 틀린 수, 가릴 수 없는 수.
+    private func cells(_ members: [Int], owner: Bool, _ score: [Float?]) -> [Cell] {
+        var c = Array(repeating: Cell(), count: 5)
+        for i in members {
+            for slot in [0, items[i].bin + 1] {
+                c[slot].count += 1
+                guard decidable[i], let d = score[i] else { c[slot].blind += 1; continue }
+                c[slot].gaps.append(Double(d))
+                if BenchMath.owns(d, limit) != owner { c[slot].wrong += 1 }
+            }
+        }
+        return c
+    }
+
+    private func spreadText(_ v: [Double]) -> String {
+        guard let lo = v.min(), let hi = v.max(), let mid = BenchMath.median(v) else { return "개수 0" }
+        return String(format: "개수 %d, 최소 %.3f, 중간 %.3f, 최대 %.3f", v.count, lo, mid, hi) + (v.count < 10 ? " (적음)" : "")
+    }
+
+    private func spreadJSON(_ v: [Double]) -> [String: Any] {
+        ["count": v.count, "min": benchNumber(v.min()), "median": benchNumber(BenchMath.median(v)), "max": benchNumber(v.max()), "few": v.count < 10]
+    }
+
+    private func percent(_ x: Double?) -> String { x.map { String(format: "%.1f%%", 100 * $0) } ?? "재지 못함" }
+
+    func analyze(seed: UInt64, rounds: Int) -> Never {
+        prepare()
+        let need = Voice.sentences.count
+        let can = active.filter { items[$0].kind == "owner" && enrollable[$0] }.count
+        guard can >= need else {
+            VoiceTools.fail(String(format: "등록할 수 있는 주인 덩어리(%.1f초 이상)가 %d개뿐이라 기준을 세울 수 없음. 주인 묶음(--kind owner)을 더 녹음한다", Voice.benchEnrollSeconds, can))
+        }
+        // 기준 재료의 수. 등록할 수 있는 주인 덩어리의 3분의 1 까지, 많아도 10개, 적어도 등록 문장 수.
+        let b = max(need, min(10, can / 3))
+        let chrono = BenchMath.assign(slots, b: b, mix: nil)
+        let roles = spread(chrono.roles)
+        let material = chrono.material.map { active[$0] }
+        guard let three = enroll(material, upTo: need, label: "3") else {
+            // 주인 묶음 맨 앞에 남의 말이 섞였을 때 난다. 사용자가 스스로 풀 수 있게 첫 문장과 버려진 것을 찍는다.
+            print("시간순 나눔의 처음 재료 \(b)개 가운데 등록 규칙이 받아들인 것이 \(need)개가 안 돼 기준을 세울 수 없음.")
+            for (n, i) in material.enumerated() {
+                let far = items[material[0]].print.flatMap { f in items[i].print.map { Voice.benchDistance(f, $0) } } ?? .infinity
+                let kept = n == 0 || far <= Voice.benchEnrollFar
+                print(String(format: "  %@ %@/%@ | 첫 문장과의 거리 %.3f | \"%@\"", n == 0 ? "첫 문장" : kept ? "받음" : "버림", sets[items[i].set].name, items[i].name, n == 0 ? 0 : far, items[i].line.text))
+            }
+            VoiceTools.fail("첫 덩어리를 들어 보고 주인 목소리가 아니면 녹음 폴더의 exclude.txt 에 \"묶음 이름/소리 파일 이름\"으로 적은 뒤 다시 돌린다")
+        }
+        let more = b > need ? enroll(material, upTo: nil, label: "B") : nil
+        let bases = [three] + (more.map { [$0] } ?? [])
+        let evals = bases.map { evaluate(roles, $0) }
+
+        // 무작위 나눔. 씨앗이 같으면 같은 나눔이 나온다.
+        var book: [[String: [Tally]]] = bases.map { _ in [:] }
+        var dropped = 0
+        var roundLines = ["round\tbase\tmethod\tlimit\tmiss\towners\taccept\tothers\tblind_owners\tblind_others"]
+        let mix = BenchMath.Mix(seed)
+        for r in 0..<rounds {
+            let a = BenchMath.assign(slots, b: b, mix: mix)
+            let stuff = a.material.map { active[$0] }
+            let turn = spread(a.roles)
+            // 받아들여진 것이 3개가 안 되는 나눔은 버린다.
+            guard let first = enroll(stuff, upTo: need, label: "3") else { dropped += 1; continue }
+            let both = [first] + (b > need ? [enroll(stuff, upTo: nil, label: "B")].compactMap { $0 } : [])
+            for (n, base) in both.enumerated() {
+                let e = evaluate(turn, base)
+                for row in e.rows {
+                    let t = tally(row, e)
+                    book[n][row.plan.key, default: []].append(t)
+                    let l = t.limit.map { String(format: "%.2f", $0) } ?? ""
+                    roundLines.append("\(r + 1)\t\(base.label)\t\(row.plan.key)\t\(l)\t\(t.miss)\t\(t.owners)\t\(t.accept)\t\(t.others)\t\(t.blindOwners)\t\(t.blindOthers)")
+                }
+            }
+        }
+
+        var json: [String: Any] = [:]
+        json["params"] = ["seed": Int(truncatingIfNeeded: seed), "rounds": rounds, "limit": benchNumber(limit), "shortest": shortest, "enrollSeconds": Voice.benchEnrollSeconds,
+                          "enrollFar": benchNumber(Voice.benchEnrollFar), "enrollSentences": need, "materialCount": b, "enrollableOwners": can, "droppedRounds": dropped]
+
+        // 읽은 덩어리.
+        say("1. 읽은 덩어리")
+        var setRows: [[String: Any]] = []
+        for (s, g) in sets.enumerated() {
+            let mine = items.indices.filter { items[$0].set == s }
+            let kept = mine.filter { !items[$0].excluded }
+            let bins = (0..<4).map { b in kept.filter { items[$0].bin == b }.count }
+            let causes = ["짧음", "특징 무효", "멈추라는 말"].map { c in kept.filter { cause($0) == c }.count }
+            let kind = g.kind == "owner" ? "주인만" : g.kind == "ambient" ? "주변만" : "섞임"
+            say("  \(g.name) (\(kind)): 판 \(g.sessions.count)개, 덩어리 \(kept.count)개" + (mine.count > kept.count ? " (뺀 것 \(mine.count - kept.count)개 따로)" : "")
+                + " | 길이 " + zip(BenchMath.binNames, bins).map { "\($0) \($1)" }.joined(separator: ", ")
+                + " | 가릴 수 없음: 1초 미만 \(causes[0]), 특징을 뽑지 못함 \(causes[1]), 멈추라는 말 \(causes[2])")
+            var flagCounts: [String: Int] = [:]
+            for i in kept { for f in items[i].flags { flagCounts[f, default: 0] += 1 } }
+            if !flagCounts.isEmpty { say("    눈여겨볼 덩어리: " + flagCounts.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)개" }.joined(separator: ", ")) }
+            setRows.append(["name": g.name, "kind": g.kind, "sessions": g.sessions.count, "clips": kept.count, "excluded": mine.count - kept.count, "bins": bins,
+                            "short": causes[0], "invalid": causes[1], "stop": causes[2], "flags": flagCounts])
+        }
+        json["sets"] = setRows
+        say("  눈여겨볼 덩어리의 뜻: 4.35초 둘레는 말의 시작을 못 잡아 끝에서 4초로 잘렸을 수 있고, 24초 이상은 앞이 잘렸을 수 있고, 10초 초과는 특징에 앞 10초만 쓰이고,")
+        say("  짧은데 글이 긴 것은 받아쓰기가 늦어 소리가 짧게 잡혔을 수 있다. 앱에서도 그렇게 잘리므로 빼지 않았다.")
+        say()
+
+        // 시간순 나눔의 쓰임.
+        say("2. 시간순 나눔에서 덩어리의 쓰임 (한 덩어리는 한 가지 쓰임만 갖는다)")
+        func names(_ ids: [Int]) -> String { ids.map { sets[items[$0].set].name + "/" + items[$0].name }.joined(separator: ", ") }
+        func bySet(_ ids: [Int]) -> String {
+            let counts = sets.indices.compactMap { s -> String? in
+                let n = ids.filter { items[$0].set == s }.count
+                return n > 0 ? "\(sets[s].name) \(n)개" : nil
+            }
+            return counts.isEmpty ? "없음" : counts.joined(separator: ", ")
+        }
+        say("  기준 재료: 녹음된 차례의 처음 \(b)개 (등록할 수 있는 주인 덩어리 \(can)개 가운데). 나온 묶음: \(bySet(material))")
+        say("  기준 3 (등록 문장 3개에 해당하는 양): \(names(three.members))" + (three.skipped.isEmpty ? "" : " | 등록 규칙이 버린 것: \(names(three.skipped))"))
+        if let more {
+            say("  기준 B (더 많은 양, \(more.members.count)개): 재료를 끝까지 같은 규칙으로 합친 것" + (more.skipped.isEmpty ? "" : " | 등록 규칙이 버린 것: \(names(more.skipped))"))
+        } else {
+            say("  기준 B (더 많은 양): 주인 덩어리가 모자라 재지 못함 (등록할 수 있는 주인 덩어리가 12개 이상 있어야 한다)")
+        }
+        var roleRows: [[String: Any]] = []
+        for (s, g) in sets.enumerated() where g.kind != "mixed" {
+            let mine = active.filter { items[$0].set == s }
+            var parts: [String] = []
+            var counts: [String: Any] = ["name": g.name]
+            for (role, title) in [(Role.material, "기준 재료"), (.anti, "반대 기준"), (.fit, "맞춤"), (.test, "재기")] {
+                let ids = mine.filter { roles[$0] == role }
+                guard !ids.isEmpty else { continue }
+                let clear = ids.filter { decidable[$0] }.count
+                parts.append("\(title) \(ids.count)개(가릴 수 있음 \(clear))")
+                counts[role.rawValue] = ["count": ids.count, "decidable": clear]
+            }
+            say("  \(g.name): " + (parts.isEmpty ? "덩어리 없음" : parts.joined(separator: ", ")))
+            roleRows.append(counts)
+        }
+        let idle = active.filter { !decidable[$0] && roles[$0] != .test }
+        say("  가릴 수 없는 덩어리 가운데 재기가 아닌 쓰임을 받은 \(idle.count)개는 어느 표에도 들어가지 않는다. 표 2 에는 재기 쓰임의 가릴 수 없는 덩어리만 더한다.")
+        say(String(format: "  재료는 %.1f초 이상에서만 뽑히므로 재기 쪽에는 1~%.1f초 덩어리의 몫이 전체보다 조금 크다.", Voice.benchEnrollSeconds, Voice.benchEnrollSeconds))
+        let around = sets.filter { $0.kind == "ambient" }.count
+        var notes: [String] = []
+        if around == 0 { notes.append("주변 묶음이 없어 남을 받은 비율과 (가)는 재지 못함") }
+        if around == 1 { notes.append("주변 묶음이 하나라 시간순 세 토막으로 나눴다. 반대 기준과 재기에 같은 사람이 들어가 (가)가 낙관적일 수 있다. 처음 보는 사람이 아니라 이미 들어 본 사람을 가리는 힘이다") }
+        if around == 2 { notes.append("주변 묶음이 둘이라 한 묶음을 맞춤과 재기로 반씩 나눴다. 한계값 맞춤과 재기에 같은 사람이 들어가 맞춘 방식이 낙관적일 수 있다") }
+        if around <= 2 { notes.append("주변 묶음이 \(around)개다. 남을 받은 비율은 이 한두 묶음의 사람과 소리에 대한 것이다") }
+        for n in notes { say("  알림: \(n).") }
+        say()
+        json["split"] = ["materialSets": bySet(material), "sets": roleRows, "unusedUndecidable": idle.count, "notes": notes]
+
+        var baseJSON: [String: Any] = [:]
+        for (n, base) in bases.enumerated() {
+            say(n == 0 ? "3. 기준 3 (등록 문장 3개에 해당하는 양)으로 잰 것" : "4. 기준 B (더 많은 양, \(base.members.count)개)로 잰 것")
+            baseJSON[base.label] = describe(base, roles, evals[n], book: book[n], no: n + 3)
+        }
+        if more == nil {
+            say("4. 기준 B (더 많은 양): 주인 덩어리가 모자라 재지 못함")
+            say()
+            baseJSON["B"] = NSNull()
+        }
+        json["bases"] = baseJSON
+
+        say("읽는 법")
+        say("- 주인 놓침은 주인의 말을 남으로 넘긴 비율, 남 받음은 남의 말을 주인으로 받은 비율이다. 남을 받으면 엉뚱한 조작이 나갈 수 있고, 주인을 놓치면 다시 말하면 된다. 두 비율을 한 점수로 합치지 않았다.")
+        say("- 표 1 은 거리로 가릴 수 있는 덩어리만 센 것이고, 표 2 는 1초 미만, 특징을 뽑지 못한 것, 멈추라는 말을 앱이 하는 대로 모두 \"받음\"으로 더한 것이다. 앱에서 실제로 넘어가는 것은 표 2 쪽이다.")
+        say("- 견줄 방식에서 먼저 볼 것은 규칙 2 줄끼리다. 남을 받지 않게 맞췄을 때 주인을 얼마나 놓치는가. (나)는 가장 가까운 기준과의 거리라 같은 한계값이면 저절로 주인 놓침이 줄고 남 받음이 는다. 그래서 맞춘 줄을 함께 본다.")
+        say("- (가)는 지금 방식에 없는 주변 자료(반대 기준)를 더 쓴다. (나)는 평균을 낸 바로 그 덩어리들을 합치지 않고 따로 둔 것이라 자료의 양은 같다.")
+        say("- 한계값 표(0.25~0.70)는 보여 주기만 한다. 그 표에서 가장 좋은 줄은 같은 덩어리로 고르고 잰 것이라 성적이 아니다. 맞춘 한계값의 성적은 견줄 방식의 표에 있다.")
+        say("- \"나눔에 따른 흔들림\"은 같은 덩어리를 다시 섞어 나눈 값들의 5~95% 폭이다. 믿을 수 있는 범위가 아니고 윌슨 구간과 다르다. 시간순 한 번의 값이 그 폭의 끝에 있으면 우연히 좋거나 나쁜 재료에 결과가 걸린 것이다.")
+        say("- 갈린 덩어리가 한쪽에서 6개보다 적으면 차이를 말할 수 없다(모두 한쪽이어도 5개까지는 우연일 확률이 0.05 를 넘는다).")
+        say("- 정답은 묶음에서 온다. 주인 묶음에 옆 사람 말이, 주변 묶음에 주인의 대답이 섞였을 수 있다. \"들어 볼 덩어리\"를 들어 보고, 뺄 것은 녹음 폴더의 exclude.txt 에 한 줄에 하나씩 \"묶음 이름/소리 파일 이름\"으로 적고 다시 돌린다. 녹음은 지우지 않는다.")
+        say("- 겹친 말은 섞인 특징이 된다. 특징 모델은 덩어리 전체를 한 사람으로 보고, 10초보다 짧은 소리는 되풀이해 10초를 채우며, 10초보다 길면 앞 10초만 쓴다.")
+        say("- 앞부분만으로 가리기는 앱의 미리 가리기와 같지 않다. 저장된 덩어리는 말의 시작 0.2초 앞부터라 앞 1초에 든 말은 0.8초쯤이고, 앱은 받아쓴 조각이 올 때마다 지금에서 거꾸로 0.5~3초를 본다. 그만큼의 소리로 가릴 수 있는가의 근사다. 앱의 실제 때맞춤은 [미측정].")
+
+        // 맨 위에 늘 적는 말과 경고. 본문을 만든 뒤에야 경고가 다 모인다.
+        var head = ["목소리 구분 재기 (--voice-bench)", "녹음 폴더: \(root.path)"]
+        head.append(String(format: "쓴 값: 한계 %.2f, 가릴 수 있는 가장 짧은 길이 %.1f초, 등록 규칙 %.1f초 이상 %d문장(첫 문장과 %.2f 넘게 멀면 버림), 씨앗 %llu, 무작위 나눔 %d번(버린 나눔 %d번)",
+                           limit, shortest, Voice.benchEnrollSeconds, need, Voice.benchEnrollFar, seed, rounds, dropped))
+        head.append("")
+        head.append("먼저 알 것")
+        head.append("- 덩어리들은 서로 독립이 아니다(같은 사람이 같은 자리에서 이어 말한 것이다). 그래서 대괄호 안의 범위(95% 윌슨 구간)는 실제보다 좁다.")
+        head.append("- 분모가 \(BenchRate.few)보다 작은 비율에는 (믿기 어려움), 10개보다 적은 분포에는 (적음)을 달았다. 분모가 0 이면 0% 가 아니라 \"재지 못함\"이다.")
+        head.append("- 모든 표의 기준은 등록 직후의 것으로 고정했다. 앱은 쓰는 동안 확실한 주인 말로 기준을 조금씩 옮기는데, 주인 묶음과 주변 묶음은 따로 녹음돼 실제 차례가 없어 그 효과는 넣지 않았다 [미측정].")
+        if around <= 2 { head.append("- 주변 묶음이 \(around)개다. 남을 받은 비율은 이 한두 묶음의 사람과 소리에 대한 것이다.") }
+        if !excluded.isEmpty {
+            head.append("- exclude.txt 로 뺀 덩어리: " + excluded.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)개" }.joined(separator: ", ") + ". 빼고 잰 값은 낙관 쪽으로 치우칠 수 있다.")
+        }
+        head.append("")
+        head.append("경고" + (warnings.isEmpty ? ": 없음" : ""))
+        for w in warnings { head.append("- \(w)") }
+        head.append("")
+        json["warnings"] = warnings
+        json["excluded"] = excluded
+        let report = (head + out).joined(separator: "\n") + "\n"
+
+        // 덩어리마다 한 줄. 시간순 나눔의 모든 표를 이 파일로 다시 셀 수 있다.
+        var columns = ["set", "kind", "session", "file", "seconds", "bin", "decidable", "cause", "excluded", "role", "flags", "text"]
+        for base in bases {
+            let l = base.label
+            columns += ["now_\(l)", "multi_\(l)", "anti_\(l)"] + Self.headNames.map { "head\($0.dropLast())_\(l)" } + plans.map { "says_\($0.key)_\(l)" }
+        }
+        var clipLines = [columns.joined(separator: "\t")]
+        func cell(_ x: Float?) -> String { x.map { $0.isFinite ? String(format: "%.4f", $0) : "" } ?? "" }
+        for i in items.indices {
+            let c = items[i]
+            let text = c.line.text.replacingOccurrences(of: "\t", with: " ").replacingOccurrences(of: "\n", with: " ").replacingOccurrences(of: "\r", with: " ")
+            var row = [sets[c.set].name, c.kind, c.line.session, c.name, String(format: "%.3f", c.seconds), BenchMath.binNames[c.bin], decidable[i] ? "1" : "0",
+                       c.excluded ? "" : cause(i), c.excluded ? "1" : "0", c.kind == "mixed" || c.excluded ? "" : roles[i].rawValue, c.flags.joined(separator: ";"), text]
+            for (n, base) in bases.enumerated() {
+                let e = evals[n]
+                row += (0..<3).map { cell(e.scores[$0][i]) }
+                row += c.heads.map { h in cell(h.map { Voice.benchDistance(base.ref, $0) }) }
+                // 판정은 가릴 수 있는 덩어리에만 적는다. owner 는 주인으로 봄, other 는 남으로 봄.
+                row += e.rows.map { r in
+                    guard decidable[i], let l = r.limit, let s = e.scores[r.plan.score][i] else { return "" }
+                    return BenchMath.owns(s, l) ? "owner" : "other"
+                }
+            }
+            clipLines.append(row.joined(separator: "\t"))
+        }
+
+        // 결과에는 받아쓴 글이 들어가므로 녹음 폴더 안에 둔다.
+        let stamp = DateFormatter()
+        stamp.dateFormat = "yyyyMMdd-HHmmss"
+        stamp.locale = Locale(identifier: "en_US_POSIX")
+        var folder = root.appending(path: "bench-" + stamp.string(from: Date()))
+        var again = 2
+        while FileManager.default.fileExists(atPath: folder.path) {
+            folder = root.appending(path: "bench-" + stamp.string(from: Date()) + "-\(again)")
+            again += 1
+        }
+        do {
+            try ClipStore.makeFolder(folder)
+            let files: [(String, Data)] = [
+                ("report.txt", Data(report.utf8)),
+                ("summary.json", try JSONSerialization.data(withJSONObject: json, options: [.sortedKeys, .prettyPrinted, .withoutEscapingSlashes])),
+                ("clips.tsv", Data((clipLines.joined(separator: "\n") + "\n").utf8)),
+                ("rounds.tsv", Data((roundLines.joined(separator: "\n") + "\n").utf8)),
+            ]
+            for (name, data) in files {
+                let url = folder.appending(path: name)
+                try data.write(to: url, options: .atomic)
+                try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            }
+        } catch { VoiceTools.fail("결과를 쓰지 못함: \(error.localizedDescription)") }
+        print(report, terminator: "")
+        print("결과 폴더: \(folder.path) (report.txt, summary.json, clips.tsv, rounds.tsv)")
+        exit(0)
+    }
+
+    /// 기준 하나로 잰 모든 표를 글로 적고, 같은 수를 기계가 읽을 꼴로 돌려준다.
+    private func describe(_ base: Base, _ roles: [Role], _ eval: Eval, book: [String: [Tally]], no: Int) -> [String: Any] {
+        var j: [String: Any] = ["members": base.members.count]
+        let score = eval.scores[0]
+        let owner = active.filter { items[$0].kind == "owner" && roles[$0] != .material }
+        let other = active.filter { items[$0].kind == "ambient" }
+        func place(_ i: Int) -> String { sets[items[i].set].name + "/" + items[i].name }
+
+        // 분포와 지금 방식.
+        say("\(no).1 거리 분포와 지금 방식 — 재료가 아닌 모든 덩어리를 잰 것 (주인 \(owner.count)개, 주변 \(other.count)개)")
+        say("  아래 \(no).3 의 \"지금\" 줄은 재기 덩어리만 잰 것이라 분모가 달라 숫자가 다르다.")
+        var groups: [(name: String, owner: Bool, members: [Int])] = [("주인 전체", true, owner)]
+        for (s, g) in sets.enumerated() where g.kind == "owner" { groups.append(("주인 묶음 \(g.name)", true, owner.filter { items[$0].set == s })) }
+        groups.append(("주변 전체", false, other))
+        for (s, g) in sets.enumerated() where g.kind == "ambient" { groups.append(("주변 묶음 \(g.name)", false, other.filter { items[$0].set == s })) }
+        let titles = ["전체"] + BenchMath.binNames
+        var groupRows: [[String: Any]] = []
+        say("  [거리 분포] 가릴 수 있는 덩어리의 기준과의 거리. 1초 미만은 거리가 없어 개수만 낸다.")
+        let table = groups.map { ($0, cells($0.members, owner: $0.owner, score)) }
+        for (g, c) in table {
+            say("    \(g.name)")
+            for (n, title) in titles.enumerated() {
+                say("      \(title): " + (n == 1 ? "덩어리 \(c[n].count)개" : spreadText(c[n].gaps)))
+            }
+        }
+        say(String(format: "  [지금 방식의 틀림] 거리 < %.2f 이면 주인. 표 1 은 거리로 가린 것만, 표 2 는 가릴 수 없어 앱이 그대로 받는 것을 더한 것.", limit))
+        for (g, c) in table {
+            say("    \(g.name) — " + (g.owner ? "주인을 남으로 넘긴 비율" : "남을 주인으로 받은 비율"))
+            var binRows: [[String: Any]] = []
+            for (n, title) in titles.enumerated() {
+                let one = BenchRate(k: c[n].wrong, n: c[n].gaps.count)
+                let two = g.owner ? BenchRate(k: c[n].wrong, n: c[n].count) : BenchRate(k: c[n].wrong + c[n].blind, n: c[n].count)
+                say("      \(title): 표 1 \(one.text) | 표 2 \(two.text) | 가릴 수 없는 것 \(c[n].blind)개")
+                binRows.append(["bin": title, "count": c[n].count, "undecidable": c[n].blind, "distance": spreadJSON(c[n].gaps), "table1": one.json, "table2": two.json])
+            }
+            groupRows.append(["name": g.name, "owner": g.owner, "bins": binRows])
+        }
+        j["groups"] = groupRows
+
+        let ownerGaps = owner.filter { decidable[$0] }.compactMap { score[$0] }, otherGaps = other.filter { decidable[$0] }.compactMap { score[$0] }
+        say("  [한계값을 바꿔 가며] 표 1 기준. 보여 주기만 한다(이 표에서 가장 좋은 줄은 성적이 아니다).")
+        var limitRows: [[String: Any]] = []
+        for i in stride(from: 25, through: 70, by: 5) {
+            let t = BenchMath.tally(owner: ownerGaps, other: otherGaps, BenchMath.mark(i))
+            let miss = BenchRate(k: t.miss, n: ownerGaps.count), accept = BenchRate(k: t.accept, n: otherGaps.count)
+            say(String(format: "    %.2f: 주인 놓침 %@ | 남 받음 %@", Double(i) / 100, miss.text, accept.text))
+            limitRows.append(["limit": Double(i) / 100, "miss": miss.json, "accept": accept.json])
+        }
+        j["limits"] = limitRows
+
+        // 섞임 묶음. 정답이 없어 틀림 비율을 내지 않고 분포만 낸다.
+        var mixedRows: [[String: Any]] = []
+        for (s, g) in sets.enumerated() where g.kind == "mixed" {
+            let mine = items.indices.filter { items[$0].set == s && !items[$0].excluded }
+            let c = cells(mine, owner: true, score)
+            say("  [섞임 묶음 \(g.name)] 정답이 없어 분포만 낸다. 덩어리 \(mine.count)개, 가릴 수 없는 것 \(c[0].blind)개")
+            say(String(format: "    거리: %@ | 한계 %.2f 아래 %d개", spreadText(c[0].gaps), limit, c[0].gaps.count - c[0].wrong))
+            for n in 2..<5 { say("    \(titles[n]): \(spreadText(c[n].gaps))") }
+            var bars = Array(repeating: 0, count: 20)
+            for d in c[0].gaps { bars[max(0, min(19, Int(d * 10)))] += 1 }
+            let shown = bars.enumerated().filter { $0.element > 0 }.map { String(format: "%.1f~%.1f: %d개", Double($0.offset) / 10, Double($0.offset + 1) / 10, $0.element) }
+            say("    0.1 폭 칸: " + (shown.isEmpty ? "없음" : shown.joined(separator: ", ")))
+            mixedRows.append(["name": g.name, "count": mine.count, "undecidable": c[0].blind, "belowLimit": c[0].gaps.count - c[0].wrong, "distance": spreadJSON(c[0].gaps),
+                              "bins": (1..<5).map { ["bin": titles[$0], "count": c[$0].count, "distance": spreadJSON(c[$0].gaps)] as [String: Any] }, "histogram": bars])
+        }
+        j["mixed"] = mixedRows
+
+        // 들어 볼 덩어리.
+        func listen(_ ids: [Int], far: Bool) -> [[String: Any]] {
+            let order = ids.filter { decidable[$0] }.sorted { a, b in
+                let x = score[a] ?? 0, y = score[b] ?? 0
+                return x != y ? (far ? x > y : x < y) : a < b
+            }
+            return order.prefix(5).map { i in
+                say(String(format: "    %.3f | %.2f초 | \"%@\" | %@", score[i] ?? 0, items[i].seconds, items[i].line.text, items[i].path))
+                return ["distance": benchNumber(score[i]), "seconds": benchNumber(items[i].seconds), "text": items[i].line.text, "clip": place(i)]
+            }
+        }
+        say("  [들어 볼 덩어리] 기준에서 가장 먼 주인 덩어리 (거리 | 길이 | 글 | 파일)")
+        let far = listen(owner, far: true)
+        say("  [들어 볼 덩어리] 기준에 가장 가까운 주변 덩어리")
+        let close = listen(other, far: false)
+        j["listen"] = ["farOwners": far, "nearOthers": close]
+        say()
+
+        // 앞부분만으로 가리기.
+        say("\(no).2 덩어리 앞부분만으로 가리기 (지금 방식, 재료가 아닌 모든 덩어리 가운데 그 길이 이상인 것)")
+        var headRows: [[String: Any]] = []
+        for h in 0..<3 {
+            func side(_ members: [Int], owner: Bool) -> (rate: BenchRate, failed: Int, same: Int, both: Int) {
+                var failed = 0, wrong = 0, count = 0, same = 0, both = 0
+                for i in members where items[i].line.samples >= Self.headSamples[h] {
+                    guard let p = items[i].heads[h] else { failed += 1; continue }
+                    let says = BenchMath.owns(Voice.benchDistance(base.ref, p), limit)
+                    count += 1
+                    if says != owner { wrong += 1 }
+                    if let whole = score[i] {
+                        both += 1
+                        if BenchMath.owns(whole, limit) == says { same += 1 }
+                    }
+                }
+                return (BenchRate(k: wrong, n: count), failed, same, both)
+            }
+            let o = side(owner, owner: true), a = side(other, owner: false)
+            say("  앞 \(Self.headNames[h]): 주인 놓침 \(o.rate.text) | 남 받음 \(a.rate.text) | 특징을 뽑지 못함 주인 \(o.failed), 주변 \(a.failed) | 끝까지 들은 판정과 같음 주인 \(o.same)/\(o.both), 주변 \(a.same)/\(a.both)")
+            headRows.append(["seconds": Double(Self.headSamples[h]) / 16000, "miss": o.rate.json, "accept": a.rate.json, "ownerFailed": o.failed, "otherFailed": a.failed,
+                             "ownerSame": o.same, "ownerBoth": o.both, "otherSame": a.same, "otherBoth": a.both])
+        }
+        say("  그 길이보다 짧은 덩어리는 뺐다(길이마다 분모가 다르다). 특징 모델은 짧은 소리를 되풀이해 10초를 채우므로 앞 1초 조각은 말 앞의 조용한 0.2초까지 열 번 되풀이된 소리다.")
+        j["heads"] = headRows
+        say()
+
+        // 견줄 방식.
+        say("\(no).3 견줄 방식 — 재기 덩어리만 잰 것 (같은 재기 덩어리, 같은 주인 재료)")
+        say("  재기: 주인 \(eval.testOwners.count)개 + 가릴 수 없는 \(eval.blindOwners)개, 주변 \(eval.testOthers.count)개 + 가릴 수 없는 \(eval.blindOthers)개 | 맞춤: 주인 \(eval.fitOwners)개, 주변 \(eval.fitOthers)개 | 반대 기준 \(eval.antis)개")
+        var methodRows: [[String: Any]] = []
+        let now = eval.rows[0]
+        let total = book.values.map(\.count).max() ?? 0
+        for row in eval.rows {
+            let r = tally(row, eval).rates
+            let l = row.limit.map { String(format: "한계 %.2f", $0) } ?? "한계 없음"
+            say("  \(row.plan.title) [\(l)]" + (row.note.isEmpty ? "" : " (\(row.note))"))
+            say("    표 1: 주인 놓침 \(r[0].text) | 남 받음 \(r[1].text)")
+            say("    표 2: 주인 놓침 \(r[2].text) | 남 받음 \(r[3].text)")
+            var m: [String: Any] = ["key": row.plan.key, "title": row.plan.title, "limit": benchNumber(row.limit), "note": row.note,
+                                    "table1": ["miss": r[0].json, "accept": r[1].json], "table2": ["miss": r[2].json, "accept": r[3].json]]
+            if row.plan.key != "now", row.limit != nil {
+                // 지금 방식과 같은 덩어리끼리 짝지어, 판정이 갈린 덩어리를 센다.
+                let gained = zip(now.ownerSays, row.ownerSays).filter { !$0 && $1 }.count, lost = zip(now.ownerSays, row.ownerSays).filter { $0 && !$1 }.count
+                let blocked = zip(now.otherSays, row.otherSays).filter { $0 && !$1 }.count, leaked = zip(now.otherSays, row.otherSays).filter { !$0 && $1 }.count
+                func verdict(_ x: Int, _ y: Int) -> String { x + y < 6 ? "차이를 말할 수 없음" : String(format: "부호 검정 p=%.3f", BenchMath.signTest(x, y)) }
+                say("    지금 방식 대비: 주인 쪽 갈림 \(gained + lost)개(지금은 놓쳤는데 받음 \(gained), 지금은 받았는데 놓침 \(lost)) \(verdict(gained, lost)) | 주변 쪽 갈림 \(blocked + leaked)개(지금은 받았는데 넘김 \(blocked), 지금은 넘겼는데 받음 \(leaked)) \(verdict(blocked, leaked))")
+                m["paired"] = ["ownerGained": gained, "ownerLost": lost, "ownerP": gained + lost < 6 ? NSNull() : benchNumber(BenchMath.signTest(gained, lost)),
+                               "otherBlocked": blocked, "otherLeaked": leaked, "otherP": blocked + leaked < 6 ? NSNull() : benchNumber(BenchMath.signTest(blocked, leaked))]
+            }
+            // 무작위 나눔의 중간값과 나눔에 따른 흔들림.
+            let runs = book[row.plan.key] ?? []
+            var parts: [String] = []
+            var spreads: [String: Any] = [:]
+            for (q, name) in ["표 1 주인 놓침", "표 1 남 받음", "표 2 주인 놓침", "표 2 남 받음"].enumerated() {
+                let values = runs.compactMap { $0.rates[q].value }
+                let mid = BenchMath.median(values), low = BenchMath.quantile(values, 0.05), high = BenchMath.quantile(values, 0.95)
+                var at: Double?
+                if let mine = r[q].value, !values.isEmpty { at = Double(values.filter { $0 <= mine }.count) / Double(values.count) }
+                parts.append("\(name) 중간 \(percent(mid)) (흔들림 \(percent(low))~\(percent(high)), 시간순 값은 아래에서 \(percent(at)) 자리)")
+                spreads[["miss1", "accept1", "miss2", "accept2"][q]] = ["rounds": values.count, "median": benchNumber(mid), "p05": benchNumber(low), "p95": benchNumber(high), "chronoAt": benchNumber(at)]
+            }
+            if total > 0 {
+                say("    무작위 나눔 \(runs.count)번: " + parts[0] + " | " + parts[1])
+                say("                    " + parts[2] + " | " + parts[3])
+            }
+            m["rounds"] = spreads
+            methodRows.append(m)
+        }
+        if total == 0 { say("  무작위 나눔을 돌리지 않아 나눔에 따른 흔들림은 없음") }
+        j["methods"] = methodRows
+
+        // 방식의 점수마다 한계값 전 구간의 두 비율(재기 덩어리, 표 1). 기계가 읽을 파일에만 낸다.
+        var sweeps: [String: Any] = [:]
+        for (s, name) in ["now", "multi", "anti"].enumerated() {
+            let o = eval.testOwners.compactMap { eval.scores[s][$0] }, a = eval.testOthers.compactMap { eval.scores[s][$0] }
+            guard s != 2 || eval.antis > 0 else { sweeps[name] = NSNull(); continue }
+            let range = Self.range(s)
+            sweeps[name] = (range.lo...range.hi).map { i -> [String: Any] in
+                let t = BenchMath.tally(owner: o, other: a, BenchMath.mark(i))
+                return ["limit": Double(i) / 100, "miss": t.miss, "owners": o.count, "accept": t.accept, "others": a.count]
+            }
+        }
+        j["sweeps"] = sweeps
+        say()
+        return j
+    }
+}
+
+// MARK: - 자기 점검
+
+extension VoiceBench {
+    /// voice.json 에서 견줄 때 읽는 것.
+    private struct Saved: Decodable { var owner: [Float]? }
+
+    /// --self-check. 첫 부분은 셈을 손으로 계산한 값과 견준다(파일도 모델도 쓰지 않는다).
+    /// 둘째 부분은 실제 Voice 를 만들어 등록, 판정, 미리 가리기를 돌리고 도구의 계산과 견준다. Voice.swift 끝의 사본들이 원본과 같은 값을 내는지 보는 것이다.
+    /// 둘째 부분은 LIPSYNC_GUIDES 가 바깥에서 주어졌고, 그 폴더가 녹음 폴더 아래의 빈 폴더일 때만 돈다. 사용자의 실제 voice.json 에는 닿을 수 없다.
+    static func selfCheck(root: URL) async -> Never {
+        let math = BenchMath.check()
+        print("셈 점검: \(math.count)개 가운데 틀림 \(math.failed.count)개")
+        for name in math.failed { print("  틀림: \(name)") }
+        guard let given = ProcessInfo.processInfo.environment["LIPSYNC_GUIDES"] else {
+            print("앱과의 견줌: 건너뜀 (LIPSYNC_GUIDES 를 녹음 폴더 아래의 빈 폴더로 주면 실제 등록, 판정, 미리 가리기와 견준다)")
+            exit(math.failed.isEmpty ? 0 : 1)
+        }
+        // Voice 는 만들어질 때 voice.json 을 읽고, 그 자리는 처음 쓰일 때 한 번 정해진다. 그래서 아래 조건을 Voice 를 만들기 전에 본다.
+        let guides = VoiceTools.real(URL(filePath: given)), home = VoiceTools.real(root)
+        var isFolder: ObjCBool = false
+        guard guides.path.hasPrefix(home.path + "/") else { VoiceTools.fail("LIPSYNC_GUIDES(\(given)) 가 녹음 폴더 아래가 아니라 앱과의 견줌을 돌리지 않음") }
+        guard FileManager.default.fileExists(atPath: guides.path, isDirectory: &isFolder), isFolder.boolValue else { VoiceTools.fail("LIPSYNC_GUIDES(\(given)) 폴더가 없어 앱과의 견줌을 돌리지 않음. 빈 폴더를 만들어 준다") }
+        guard let inside = try? FileManager.default.contentsOfDirectory(atPath: guides.path), inside.isEmpty else { VoiceTools.fail("LIPSYNC_GUIDES(\(given)) 가 빈 폴더가 아니라 앱과의 견줌을 돌리지 않음") }
+        guard math.failed.isEmpty else { exit(1) }
+
+        let bench = VoiceBench(root: root)
+        bench.load()
+        let diarizer: DiarizerManager
+        do { diarizer = try await Voice.benchDiarizer() } catch { VoiceTools.fail("목소리 구분 모델을 준비하지 못함: \(error.localizedDescription)") }
+        bench.extract(with: diarizer)
+        bench.prepare()
+        let owners = bench.active.filter { bench.items[$0].kind == "owner" }
+        let file = URL(filePath: given).appending(path: "voice.json")
+        func owner() -> [Float]? { (try? JSONDecoder().decode(Saved.self, from: Data(contentsOf: file)))?.owner }
+        func sound(_ i: Int) -> [Float] { (try? ClipStore.readSound(URL(filePath: bench.items[i].path))) ?? [] }
+        func place(_ i: Int) -> String { bench.sets[bench.items[i].set].name + "/" + bench.items[i].name }
+        var passed = 0, failed = 0, unknown = 0
+        /// ok 가 nil 이면 견주지 못한 것이다. 통과로 세지 않는다.
+        func mark(_ ok: Bool?, _ what: String) {
+            if ok == true { passed += 1 } else if ok == false { failed += 1 } else { unknown += 1 }
+            print("  \(ok == true ? "같음" : ok == false ? "다름" : "견주지 못함"): \(what)")
+        }
+        /// 두 기준이 성분마다 같은지. 오차를 넘으면 실제로 얼마나 다른지 재서 두 기준 사이의 거리로 판정한다.
+        func same(_ a: [Float]?, _ b: [Float]) -> (ok: Bool, note: String) {
+            guard let a, a.count == b.count, !a.isEmpty else { return (false, "기준이 없거나 길이가 다름") }
+            let worst = zip(a, b).map { abs($0 - $1) }.max() ?? 0
+            if worst <= 0.000001 { return (true, String(format: "성분 차이 최대 %.7f", worst)) }
+            let d = Voice.benchDistance(a, b)
+            return (d < 0.0001, String(format: "성분 차이 최대 %.6f, 두 기준 사이의 거리 %.6f%@", worst, d, d < 0.0001 ? " — 계산 장치에 따른 작은 차이" : ""))
+        }
+
+        print("앱과의 견줌 (voice.json 은 \(file.path) 에만 생기고 끝나면 지운다)")
+        let voice = Voice()
+        var logs: [String] = []
+        voice.onLog = { logs.append($0) }
+        voice.start()
+        for _ in 0..<600 where !voice.summary.ready { try? await Task.sleep(for: .milliseconds(100)) }
+        guard voice.summary.ready else { VoiceTools.fail("앱의 목소리 구분이 준비되지 않음") }
+
+        // 하나, 등록: 시간순 주인 덩어리를 실제 enroll 에 차례로 넣는다.
+        voice.enroll(true)
+        var took: [Int] = [], fed = 0, done = false
+        for i in owners {
+            let before = voice.summary.enrolled ?? 0
+            let finished = voice.enroll(sound(i))
+            fed += 1
+            if finished || (voice.summary.enrolled ?? 0) > before { took.append(i) }
+            if finished { done = true; break }
+        }
+        let mine = bench.enroll(Array(owners.prefix(fed)), upTo: Voice.sentences.count, label: "3")
+        mark(done && mine != nil, "등록이 끝남 (넣은 주인 덩어리 \(fed)개)")
+        mark(mine?.members == took, "등록이 받아들인 덩어리: 앱 [\(took.map(place).joined(separator: ", "))], 도구 [\((mine?.members ?? []).map(place).joined(separator: ", "))]")
+        guard let mine else {
+            try? FileManager.default.removeItem(at: file)
+            print("앱과의 견줌: 등록을 끝내지 못해 여기서 멈춤")
+            exit(1)
+        }
+        let enrolled = same(owner(), mine.ref)
+        mark(enrolled.ok, "등록 뒤 voice.json 의 주인 기준과 도구의 기준 3 (\(enrolled.note))")
+
+        // 둘, 판정: 주인과 주변 덩어리 몇 개를 실제 accepts 에 넣는다. 앱이 기준을 따라가게 하므로 매번 직전의 기준을 다시 읽는다.
+        var picks = Array(owners.filter { bench.decidable[$0] && !mine.members.contains($0) }.prefix(4))
+        for s in bench.sets.indices where bench.sets[s].kind == "ambient" { picks += bench.active.filter { bench.items[$0].set == s && bench.decidable[$0] }.prefix(2) }
+        if let short = bench.active.first(where: { bench.cause($0) == "짧음" }) { picks.append(short) }
+        for i in picks {
+            let before = owner()
+            logs = []
+            let got = voice.accepts(sound(i), text: bench.items[i].line.text, working: false)
+            let line = logs.first { $0.hasPrefix("목소리 거리 ") }
+            guard let before else { mark(nil, "\(place(i)): voice.json 의 주인 기준을 읽지 못함"); continue }
+            guard bench.decidable[i], let print = bench.items[i].print else {
+                mark(got && line == nil, "\(place(i)): 가릴 수 없는 덩어리(\(bench.cause(i)))를 앱이 거리 없이 받음")
+                continue
+            }
+            let d = Voice.benchDistance(before, print)
+            let want = BenchMath.owns(d, bench.limit)
+            mark(got == want, String(format: "%@: 판정 앱 %@, 도구 %@ (도구의 거리 %.4f)", place(i), got ? "받음" : "넘김", want ? "받음" : "넘김", d))
+            if let logged = line.flatMap({ $0.split(separator: " ").dropFirst(2).first }).flatMap({ Double($0) }) {
+                // 앱은 소수 둘째 자리까지 찍는다. 반올림해 같은 값인지 본다.
+                mark(abs(logged - Double(d)) <= 0.00501, String(format: "%@: 앱이 찍은 거리 %.2f, 도구의 거리 %.4f", place(i), logged, d))
+            } else {
+                mark(nil, "\(place(i)): 앱이 찍은 거리 줄을 찾지 못함")
+            }
+            // accepts 는 거리 0.25 미만이고 2초 이상인 주인 말로 기준을 몫 0.05 만큼 옮긴다(이 점검에서만 쓰는 사본).
+            if want, d < 0.25, bench.items[i].seconds >= 2 {
+                let moved = same(owner(), Voice.benchBlend(before, print, 0.05))
+                mark(moved.ok, "\(place(i)): 따라간 뒤의 기준 (\(moved.note))")
+            } else {
+                mark(owner().map { $0 == before }, "\(place(i)): 기준이 그대로임")
+            }
+        }
+
+        // 셋, 미리 가리기: 앞 1.0초 조각을 실제 glance 에 넣는다. 0.4초 안의 되풀이는 앞 결과를 다시 쓰므로 사이를 띄운다.
+        let heads = [owners.first { bench.items[$0].line.samples >= Self.headSamples[0] && !mine.members.contains($0) },
+                     bench.active.first { bench.items[$0].kind == "ambient" && bench.items[$0].line.samples >= Self.headSamples[0] }].compactMap { $0 }
+        for i in heads {
+            try? await Task.sleep(for: .milliseconds(450))
+            guard let ref = owner() else { mark(nil, "\(place(i)): voice.json 의 주인 기준을 읽지 못함"); continue }
+            let who = voice.glance(Array(sound(i).prefix(Self.headSamples[0])))
+            let want: Voice.Who = bench.items[i].heads[0].map { BenchMath.owns(Voice.benchDistance(ref, $0), bench.limit) ? .owner : .other } ?? .tooShort
+            mark(who == want, "\(place(i)): 앞 1.0초 미리 가리기 앱 \(who), 도구 \(want)")
+        }
+
+        try? FileManager.default.removeItem(at: file)
+        print("앱과의 견줌: 같음 \(passed)개, 다름 \(failed)개, 견주지 못함 \(unknown)개")
+        exit(failed == 0 && unknown == 0 ? 0 : 1)
+    }
+}
