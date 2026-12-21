@@ -338,7 +338,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if !self.busy, !self.keeping { self.voice.taskEnded() }
             guard self.voice.accepts(self.ears.lastClip, text: t, working: self.working) else {
                 self.probe?.log("다른 목소리라 넘김: \(t)")
-                self.model.heard = "(다른 목소리라 넘김) \(t)"
+                // 일하는 중에는 넘긴 말을 알약에 적지 않고 들은 색도 바로 거둔다. 넘긴 말은 설정 창에 남는다.
+                self.model.heard = self.busy ? "" : "(다른 목소리라 넘김) \(t)"
                 self.op.release()
                 return
             }
@@ -482,7 +483,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var lingering: Task<Void, Never>?
 
     /// 마이크로 들었고 아직 비서에게 한 말인지 가려지지 않은 말들.
-    private var unjudged: Set<Int> = []
+    private var unjudged: [Int: String] = [:]
 
     private func askClaude(_ text: String, fromApp: Bool = false, before: String? = nil, rest: TimeInterval? = nil, halted: Bool = false, spoken: Bool = false) {
         if fromApp, probeTimeUp { resumedAfterStop += 1; probe?.log("정지 뒤에 앱이 스스로 일을 다시 시킴: \(text.prefix(60))") }
@@ -498,9 +499,14 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // 마이크로 들은 말은 주변 소리일 수 있다. 두뇌가 비서에게 한 말로 가렸을 때에야 새 말로 세어, 그 전에는 하던 조작과 빠른 규칙을 끊지 않는다.
         // 멈추라는 말과 글로 넣은 말, 앱이 보낸 소식은 바로 센다. 끊길 조작이 없을 때도 바로 센다.
         let gated = spoken && !fromApp && !halted
-        if gated, busy || op.realtime { unjudged.insert(uid) } else { op.voiceCount += 1 }
+        let waits = gated && (busy || op.realtime)
+        if waits { unjudged[uid] = text } else { op.voiceCount += 1 }
         if fromApp { voice.clear() } else { voice.mark(uid, spoken: spoken) }
-        model.step = ""
+        // 가려지지 않은 말은 주변 소리일 수 있다. 알약에 떠 있는 하는 일을 지우지 않는다.
+        // 일하던 중이 아니면 지운다. 사용자가 손을 떼기를 기다린다는 글이 일을 시작한 뒤에도 남으면 안 된다.
+        if !(waits && busy) { model.step = "" }
+        // 방금 시킨 말은 첫 단계가 오기 전까지 알약에 잠깐 적어 알아들은 것을 보여 준다.
+        if !waits, !fromApp { model.taken = text }
         lastError = ""
         let fresh = !busy
         // 앱이 스스로 이어 시키는 차례는 방금 나온 답을 지우지 않는다. 답이 뜬 직후에 이어 시키면 읽기도 전에 사라진다.
@@ -583,7 +589,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 Task { [weak self] in
                     try? await Task.sleep(for: .seconds(at))
                     self?.probe?.log("도중에 넣는 말: \(pair[1])")
-                    self?.utterance(pair[1])
+                    // "(말)"로 시작하면 마이크로 들은 말처럼 넣는다. 듣는 담당과 판정을 거친다.
+                    if pair[1].hasPrefix("(말)") { self?.utterance(String(pair[1].dropFirst(3)), spoken: true) } else { self?.utterance(pair[1]) }
                 }
             }
         case .busy: setBusy(true, clearsReply: !appAsked)
@@ -606,8 +613,17 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             dues[id] = nil
         case .heard(let uid, let heeded):
             probe?.log("들은 말 \(uid): " + (heeded ? "받아들임" : "무시함"))
-            if unjudged.remove(uid) != nil, heeded { op.voiceCount += 1 }
+            // 일하는 중에 들린 말은 비서에게 한 말로 가려졌을 때에만 알약에 잠깐 적는다.
+            if let said = unjudged.removeValue(forKey: uid), heeded {
+                op.voiceCount += 1
+                model.step = ""
+                // 비서가 읽는 중이라고 이미 적은 말이면 다시 띄우지 않는다.
+                if model.taken != said { model.taken = said }
+            }
             voice.verdict(uid, heeded: heeded)
+        case .weighing(let uid):
+            // 듣는 담당이 걸러 내지 않아 비서가 읽고 있는 말이다. 비서가 표시 없이 따를 수도 있으니 들었다는 것은 알약에 잠깐 적는다. 하던 조작은 끊지 않는다.
+            if let said = unjudged[uid] { probe?.log("들은 말 \(uid): 비서가 읽는 중"); model.taken = said }
         case .permitted(let ok):
             permit?.resume(returning: ok)
             permit = nil

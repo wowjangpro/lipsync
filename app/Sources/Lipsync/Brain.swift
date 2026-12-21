@@ -19,6 +19,8 @@ final class Brain {
         case permitted(Bool)
         /// 들은 말 하나를 비서가 자기에게 한 말로 받아들였는지.
         case heard(Int, heeded: Bool)
+        /// 듣는 담당이 가리지 못해 비서가 직접 읽고 있는 말.
+        case weighing(Int)
         /// 이 계정으로 쓸 수 있는 모델들.
         case models([SettingsModel.Choice])
     }
@@ -245,6 +247,7 @@ final class Brain {
             }))
         case "permitted": onEvent(.permitted(m["ok"] as? Bool ?? false))
         case "heard": onEvent(.heard(m["uid"] as? Int ?? 0, heeded: m["heeded"] as? Bool ?? false))
+        case "weighing": onEvent(.weighing(m["uid"] as? Int ?? 0))
         case "error": onEvent(.error(m["message"] as? String ?? "알 수 없는 오류", auth: m["auth"] as? Bool ?? false))
         case "call":
             onEvent(.call(id: m["id"] as? Int ?? 0, name: m["name"] as? String ?? "", args: m["args"] as? [String: Any] ?? [:]))
