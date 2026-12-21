@@ -125,7 +125,7 @@ final class Voice {
     }
 
     /// 이 말을 비서에게 넘겨도 되는지. working: 비서가 일을 하고 있는 중인지.
-    func accepts(_ samples: [Float], text: String, working: Bool = false) -> Bool {
+    func accepts(_ samples: [Float], text: String, working: Bool = false, pieces: [Ears.Piece] = []) -> Bool {
         pending = nil
         heardPrint = nil
         heardIdle = !working
@@ -181,6 +181,16 @@ final class Voice {
         skipped = Array((skipped + [(text, print)]).suffix(5))
         return false
     }
+
+    /// 방금 accepts 가 본 덩어리 안에서 목소리가 바뀐 것이 분명했는지. accepts 를 부른 그 흐름 안에서만 그 말의 것이다.
+    private(set) var heardMixed = false
+    /// 그 덩어리의 어느 부분이 누구 목소리인지 적은 한 줄. 섞였을 때만 있다.
+    private(set) var heardNote: String?
+    /// 조각마다 본 것. 조각을 견줘 봤으면 섞이지 않았어도 채운다.
+    struct Part { let text: String; let seconds: Double; let label: String; let distance: Float? }
+    private(set) var heardParts: [Part] = []
+    /// 방금 accepts 의 셈(점검용). 통짜 벡터와 기준의 거리, 특징을 뽑은 횟수, 조각을 보는 데 든 시간.
+    private(set) var heardTally: (whole: Float?, wholes: Int, parts: Int, ms: Double) = (nil, 0, 0, 0)
 
     enum Who { case owner, other, tooShort, undecided }
     private var glance: (at: Date, who: Who) = (.distantPast, .undecided)
