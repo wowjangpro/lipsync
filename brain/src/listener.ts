@@ -1,5 +1,5 @@
 import { role } from './advisor.ts'
-import { HEED, IGNORE, LISTENER_PICK, LISTENER_PROMPT } from './prompt.ts'
+import { HEED, IGNORE, LISTENER_PICK, LISTENER_PROMPT, LISTENER_VOICES } from './prompt.ts'
 
 /**
  * 듣는 담당. 들린 말이 비서에게 한 말인지를 비서보다 먼저 가린다.
@@ -48,6 +48,7 @@ export async function judge(h: Heard): Promise<boolean | null> {
     h.lastAnswer && `[비서가 마지막으로 한 답]\n${h.lastAnswer.slice(0, 400)}`,
     h.before && `[바로 앞에 들은 말] "${h.before.text}" (그 말이 끝나고 ${h.before.after.toFixed(1)}초 뒤에 이 말이 시작됐다)`,
     `[들린 말]\n${h.text}${h.voices ? `\n${h.voices}` : ''}`,
+    h.voices && LISTENER_VOICES,
     asksPick && LISTENER_PICK,
   ].filter(Boolean).join('\n\n')
   const answer = await me.ask([{ type: 'text', text: body }], LIMIT_SEC)
