@@ -6,6 +6,9 @@ final class PanelModel: ObservableObject {
     enum Mode { case off, listening, working, speaking }
     @Published var mode = Mode.off
     @Published var heard = ""
+    /// 일하는 중에 들린 말 가운데 비서가 자기에게 한 말로 받아들인 것. 같은 말이 또 와도 다시 뜨게 번호를 함께 둔다.
+    @Published var taken = "" { didSet { takenCount += 1 } }
+    @Published private(set) var takenCount = 0
     /// 비서가 받아들여 하고 있는 일. 들은 말 가운데 실제로 손을 댄 것만 들어온다.
     @Published var task = ""
     @Published var reply = ""
@@ -80,6 +83,8 @@ struct PanelView: View {
     @State private var passing: String?
     /// 지금 들리고 있는 말. 말이 그치면 곧 사라진다.
     @State private var live: String?
+    /// 방금 받아들인 말. 잠깐 보였다 사라진다.
+    @State private var took: String?
 
     private var status: String {
         switch model.mode {
@@ -99,12 +104,13 @@ struct PanelView: View {
         case .listening: live ?? (model.waiting ? model.step : nil) ?? model.todos.first { $0.state == "keep" }?.what ?? (paused ? "멈춰 둔 일이 있어요" : nil)
         case .speaking: status
         // 기다리는 중이라는 것은 잠깐 보였다 사라지지 않고 기다리는 내내 보인다.
-        case .working: live ?? (model.waiting ? model.step : nil) ?? passing ?? model.todos.first { $0.state == "now" }?.what ?? (model.task.isEmpty ? status : model.task)
+        // 일하는 중에는 하는 일을 계속 보여 준다. 들리는 말은 색으로만 알리고, 받아들인 말만 잠깐 적는다.
+        case .working: (model.waiting ? model.step : nil) ?? took ?? passing ?? model.todos.first { $0.state == "now" }?.what ?? (model.task.isEmpty ? status : model.task)
         }
     }
     /// 알약의 색조. 글을 읽지 않고도 누구의 말인지, 비서가 멈춰 있는지 알 수 있게 한다.
     private var tone: PillTone {
-        if live != nil, model.mode == .listening || model.mode == .working { return .heard }
+        if live != nil || took != nil, model.mode == .listening || model.mode == .working { return .heard }
         if model.waiting || (model.mode != .working && paused && !keeping) { return .held }
         // 손을 움직이고 있지 않을 때는 물러나 보이게 한다: 계속하는 일의 쉬는 틈, 그리고 일하는 중에 새 단계 없이 시킨 일만 떠 있을 때.
         if model.mode == .listening && keeping { return .idle }
@@ -209,6 +215,12 @@ struct PanelView: View {
             live = model.heard
             try? await Task.sleep(for: .seconds(2))
             if !Task.isCancelled { live = nil }
+        }
+        .task(id: model.takenCount) {
+            guard !model.taken.isEmpty else { return took = nil }
+            took = model.taken
+            try? await Task.sleep(for: .seconds(2.5))
+            if !Task.isCancelled { took = nil }
         }
         .task(id: model.step) {
             guard !model.step.isEmpty else { return passing = nil }

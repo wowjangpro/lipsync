@@ -255,6 +255,7 @@ async function read(current: Query) {
           continue
         }
         // 들은 말을 자기에게 한 말로 받아들였는지 앱에 알린다. 무시한다고 쓰면 가장 먼저 들은 말을, 그 밖에 움직이거나 답하면 남은 말 모두를 가린다.
+        clearTimeout(closing)
         if (heardOpen.length) {
           const texts = m.message.content.filter((b) => b.type === 'text').map((b) => b.text)
           const said = (mark: string) => texts.some((t) => t.includes(mark))
@@ -288,7 +289,21 @@ async function read(current: Query) {
         }
       } else if (m.type === 'result') {
         unanswered = 0
-        heardOpen = []
+        // 비서가 어느 표시도 쓰지 않고 차례를 마친 말은 가리지 못한 것이다. 받아들인 것으로 세지 않고, 앱이 기다리지 않게 닫아 준다.
+        // 차례가 끝날 때까지 가려지지 않은 말은 두 가지다. 비서가 읽고도 표시를 쓰지 않았거나, 차례가 먼저 끝나 아직 읽지 못했거나.
+        // 뒤의 것이면 곧 그 말에 답하는 차례가 이어진다. 잠깐 기다려 이어지면 그 차례에서 가리고, 이어지지 않으면 가리지 못한 것으로 닫는다.
+        const left = heardOpen
+        for (const h of left) h.during = false
+        clearTimeout(closing)
+        if (left.length) closing = setTimeout(() => {
+          for (const h of left) {
+            const i = heardOpen.indexOf(h)
+            if (i < 0) continue
+            heardOpen.splice(i, 1)
+            console.error(`들은 말 ${h.uid}: 가리지 못한 채 끝남`)
+            send({ t: 'heard', uid: h.uid, heeded: false })
+          }
+        }, 5000)
         if (handing) {
           handing = false
           halting = false
@@ -393,6 +408,8 @@ let halting = false
 let afterHalt: (() => void)[] = []
 /** 비서가 아직 받아들였는지 무시했는지 드러내지 않은 말들. */
 let heardOpen: { uid: number; during: boolean }[] = []
+/** 차례가 끝난 뒤에도 가려지지 않은 말을 닫는 시계. */
+let closing: ReturnType<typeof setTimeout> | undefined
 
 /** 듣는 담당에게 물어 놓고 답을 기다리는 말의 수. */
 let judging = 0
@@ -451,7 +468,11 @@ function onUser(text: string, screen: Screen, fromApp: boolean, follow?: Follow,
   send({ t: 'busy' })
   const during = unanswered > 0 && saids.length > 0
   unanswered++
-  if (uid !== undefined && !fromApp && gate !== 'heeded') heardOpen.push({ uid, during: during && !halted })
+  if (uid !== undefined && !fromApp && gate !== 'heeded') {
+    heardOpen.push({ uid, during: during && !halted })
+    // 비서가 표시 없이 그 말대로 움직이면 판정이 나가지 않는다. 비서에게 넘어갔다는 것은 먼저 알려, 앱이 들은 말을 보여 줄 수 있게 한다.
+    send({ t: 'weighing', uid })
+  }
   if (screen.image) images++
   const guides = index()
   // 바뀌었을 때만 다시 알려 준다.

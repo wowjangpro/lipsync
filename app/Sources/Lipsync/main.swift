@@ -416,6 +416,34 @@ if let path = value("--transcribe") {
             panel.home(); say("일이 끝남")
             exit(0)
         }
+        // --heard: 일하는 중에 말이 이어져도 알약이 하는 일을 보여 주는지, 받아들인 말만 잠깐 적는지 본다. 켜져 있는 립싱크와 겹치지 않게 아래로 내려 찍는다.
+        if CommandLine.arguments.contains("--heard") {
+            panel.setFrameOrigin(NSPoint(x: f.minX, y: f.minY - 260))
+            let g = panel.frame
+            @MainActor func low(_ name: String) async {
+                try? await Task.sleep(for: .seconds(0.4))
+                let t = Process()
+                t.executableURL = URL(filePath: "/usr/sbin/screencapture")
+                t.arguments = ["-x", "-R", "\(Int(g.minX)),\(Int(h - g.maxY)),\(Int(g.width)),140", "\(dir)/\(name).png"]
+                try? t.run()
+                t.waitUntilExit()
+            }
+            m.mode = .working; m.hearing = true
+            m.task = "시트의 합계 칸을 노랗게 칠해 줘"
+            m.step = "B7 칸을 고르는 중"
+            await low("1-일하는 중")
+            for (i, t) in ["어제", "어제 회의에서", "어제 회의에서 나온 얘기 말인데", "어제 회의에서 나온 얘기 말인데 그건 다음 주에"].enumerated() {
+                m.heard = t
+                try? await Task.sleep(for: .seconds(0.7))
+                if i == 2 { await low("2-말이 이어지는 중") }
+            }
+            m.taken = "굵게도 해 줘"
+            await low("3-받아들인 말")
+            try? await Task.sleep(for: .seconds(3))
+            m.step = "글꼴을 굵게 바꾸는 중"
+            await low("4-다시 하는 일")
+            exit(0)
+        }
         // 윗입술, 아랫입술, 입술 바로 아래 빈 곳을 실제로 눌러 듣기 단추가 눌리는지 본다.
         if CommandLine.arguments.contains("--press") {
             let was = CGEvent(source: nil)?.location ?? .zero
