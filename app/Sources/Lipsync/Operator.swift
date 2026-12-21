@@ -22,7 +22,7 @@ final class Operator {
     /// 그 자리 옆에 글을 띄운다.
     var onNote: (CGPoint, String) -> Void = { _, _ in }
     var onStep: (String) -> Void = { _ in }
-    /// 지금 보고 있는 모니터가 정해졌다.
+    /// 비서가 일하는 창이 있는 모니터가 정해졌다.
     var onView: (Display) -> Void = { _ in }
     /// 사용자가 새로 말하면 올라간다. 묶음 실행을 다음 단계 전에 끊는다.
     var voiceCount = 0 { didSet { heardAt = Date() } }
@@ -262,7 +262,25 @@ final class Operator {
     private static let blank = 0.9
 
     /// 점검용: 지금 앞에 있는 창을 일하던 창으로 삼는다.
-    func claimFront() { myWindow = frontWindow()?.id }
+    /// 화면 그림에 남길 프로그램들. 지금 앞에 있는 프로그램과 비서가 일하던 창의 프로그램이다. 가리지 않기로 했으면 nil.
+    private func focusPids() -> Set<pid_t>? {
+        guard Prefs.workAppOnly else { return nil }
+        var pids = Set<pid_t>()
+        if let p = front?.processIdentifier { pids.insert(p) }
+        if let id = myWindow, let w = windows().first(where: { $0.id == id }) { pids.insert(w.pid) }
+        return pids
+    }
+
+    func claimFront() { myWindow = frontWindow()?.id; showWork() }
+
+    /// 비서가 일하는 창이 있는 모니터를 알린다. 알약은 그 모니터에 머문다.
+    /// 화면을 보기만 한 것이나 사용자가 다른 창을 앞에 둔 것으로는 옮기지 않는다.
+    /// 방금 마우스로 손댄 모니터가 있으면 그곳이다. 없으면 일하는 창이 있는 곳인데, 그사이 사용자가 직접 창을 바꿨으면 그 창은 비서의 창이 아니라 옮기지 않는다.
+    private func showWork(touched: Display? = nil, since: Date = .distantFuture) {
+        if let touched { return onView(touched) }
+        guard hands.lastUserPress < since, let id = myWindow, let w = windows().first(where: { $0.id == id }), let d = Display.holding(w.frame) else { return }
+        onView(d)
+    }
 
     /// 지금 가려 둔 것. 설정 창이 보여 준다.
     var veiled: [(key: String, name: String, whole: Bool)] {
@@ -438,6 +456,8 @@ final class Operator {
         seenAt = Date()
         seenApp = front?.processIdentifier
         if !veilSynced { await syncVeil() }
+        eyes.focus = { [weak self] in self?.focusPids() }
+        let only = focusPids()
         let all = windows()
         let active = frontWindow()
         async let picture = eyes.shot(display)
@@ -447,7 +467,7 @@ final class Operator {
         } else if let app = front, veiledApps[app.bundleIdentifier ?? ""] == nil, active == nil || Display.holding(active!.frame) == display {
             scene = await elements.read(pid: app.processIdentifier, app: app.localizedName ?? "", bundle: app.bundleIdentifier ?? "",
                                         screen: display.bounds, window: nil)
-        } else if let top = all.first(where: { Display.holding($0.frame) == display && !$0.hidden }) {
+        } else if let top = all.first(where: { Display.holding($0.frame) == display && !$0.hidden && only?.contains($0.pid) != false }) {
             let app = NSRunningApplication(processIdentifier: top.pid)
             scene = await elements.read(pid: top.pid, app: top.app, bundle: app?.bundleIdentifier ?? "", screen: display.bounds, window: top.frame)
         } else {
@@ -478,7 +498,6 @@ final class Operator {
                 zoom = (area.origin, CGFloat(near.image.width) / area.width, CGSize(width: near.image.width, height: near.image.height))
             }
         }
-        onView(display)
         return (Eyes.jpeg(image), describe(scene, display, all))
     }
 
@@ -593,6 +612,7 @@ final class Operator {
         guard running == nil, showFilm == nil else { return }
         let display = frontDisplay()
         let r = Reflex(display: display, view: reflexView(display).integral, idle: 1800)
+        r.only = focusPids()
         r.unit = display.pointsPerPixel
         r.set([], still: nil)
         guard (try? await r.start()) != nil else { return }
@@ -843,6 +863,9 @@ final class Operator {
             } else {
                 await stopReflex("새 규칙으로 바꿈")
                 let r = Reflex(display: display, view: view, idle: 45)
+                r.only = focusPids()
+                // 빠른 규칙만으로 하는 일은 조작 걸음이 없다. 규칙을 거는 모니터가 일하는 곳이다.
+                onView(display)
                 r.unit = k
                 r.set(rules, still: still)
                 try await r.start()
@@ -941,6 +964,8 @@ final class Operator {
         let knownApp = scene.pid
         let wasWritten = canvas ? written : []
         var view = shot?.display ?? frontDisplay()
+        // 조작을 시작하는 모니터가 일하는 곳이다. 사용자가 맥을 쓰는 중이라 첫 걸음을 기다리는 동안에도 알약은 그곳에 가 있는다.
+        onView(view)
         touched = nil
         cleared = false
         approved = []
@@ -978,6 +1003,7 @@ final class Operator {
                     seenApp = front?.processIdentifier
                     mine = frontWindow()?.id
                     myWindow = mine
+                    showWork(touched: touched, since: begin)
                     actedAt = Date()
                 }
                 // 닫고 나면 탭과 창의 자리가 밀린다. 안 보고 이어 가면 엉뚱한 것을 닫는다.
@@ -1563,9 +1589,12 @@ final class Operator {
             lines.append("모니터 \(displays.count)대. 지금 그림과 좌표는 모니터 \(display.number) 기준이다.")
             for o in displays where o != display {
                 let top = all.first { Display.holding($0.frame) == o }
-                lines.append("모니터 \(o.number): " + (top.map { $0.app + ($0.title.isEmpty ? "" : " / \($0.title.prefix(60))") } ?? "창 없음"))
+                // 일하는 프로그램의 창만 보기로 했으면, 다른 모니터에 무엇이 열려 있는지는 프로그램 이름까지만 알린다.
+                let title = Prefs.workAppOnly ? "" : (top?.title ?? "")
+                lines.append("모니터 \(o.number): " + (top.map { $0.app + (title.isEmpty ? "" : " / \(title.prefix(60))") } ?? "창 없음"))
             }
         }
+        if Prefs.workAppOnly { lines.append("그림에는 지금 앞에 있는 프로그램과 일하던 프로그램의 창만 나온다. 다른 프로그램의 창이 있는 자리는 회색이다. 다른 프로그램을 보려면 open_app 으로 앞에 가져온다.") }
         lines.append("이 모니터의 앞쪽 앱: \(scene.app.isEmpty ? "없음" : scene.app)" + (scene.window.isEmpty ? "" : " / 창: \(scene.window)"))
         for (i, e) in scene.items.enumerated() {
             let (x, y) = shown((e.frame.midX - d.minX) / scale, (e.frame.midY - d.minY) / scale)
