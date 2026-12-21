@@ -190,6 +190,8 @@ if let path = value("--transcribe") {
                     let tell = {
                         if later { print("    (말 \(mine) 의 판정을 지금 알림)") }
                         voice.verdict(mine, heeded: heed, picked: picked)
+                        let v = voice.verdictTally
+                        if v.parts > 0 { print(String(format: "    판정 알림에서 짧은 조각 추출 %d번, %.0fms", v.parts, v.ms)) }
                         if heed, state != "locked" { working = true }
                     }
                     if later { held.append(tell) } else { tell() }
