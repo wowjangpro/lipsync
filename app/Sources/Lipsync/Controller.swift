@@ -17,6 +17,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var proceeding: Task<Void, Never>?
     /// 멈추라고 할 때까지 되풀이하는 일이 있다. 차례 사이에 쉬는 동안에도 멈출 수 있어야 한다.
     private var keeping: Bool { model.todos.contains { $0.state == "keep" } }
+    /// 비서가 일을 하고 있는 중인지. 승인을 기다리는 동안은 대답을 들어야 하니 뺀다.
+    private var working: Bool { (busy || keeping) && answer == nil }
     private var probeTimeUp = false
     /// 사용자가 정지 단추나 Esc 두 번으로 전부 멈췄다. 다시 시킬 때까지 앱이 스스로 이어 가지 않는다.
     private var stoppedByUser = false
@@ -312,7 +314,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 return
             }
             // 주인 목소리가 정해졌으면 다른 사람의 말은 Claude 에게 넘기지 않는다.
-            guard self.voice.accepts(self.ears.lastClip, text: t) else {
+            guard self.voice.accepts(self.ears.lastClip, text: t, working: self.working) else {
                 self.probe?.log("다른 목소리라 넘김: \(t)")
                 self.model.heard = "(다른 목소리라 넘김) \(t)"
                 self.op.release()
@@ -401,7 +403,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return false
         }
         // 인식된 글은 소리보다 조금 늦게 온다. 그만큼 앞에서부터 본다.
-        let who = voice.glance(ears.recent(min(3, Date().timeIntervalSince(began) + 0.5)))
+        let who = voice.glance(ears.recent(min(3, Date().timeIntervalSince(began) + 0.5)), working: working)
         if who == .other { probe?.log("다른 목소리로 들려 손을 멈추지 않음") }
         return who == .owner || who == .undecided
     }
@@ -1086,6 +1088,14 @@ enum Phrases {
     /// "영상 멈춰 줘"처럼 대상이 있는 말은 정지가 아니라 시키는 일이다.
     static func isStop(_ s: String) -> Bool {
         fits(bare(s), opening + "(?:아니|잠깐|잠깐만|잠시|잠시만)*" + opening + "(?:정지|멈춰|멈춰라|멈추|스톱|스탑|그만|그만하자|중지|중단)(?:시켜)?" + ending)
+    }
+
+    /// 비서의 이름을 부르며 시작한 말인지. 받아 적힌 꼴이 조금씩 달라 가까운 것도 받는다.
+    static func callsMe(_ s: String, name called: String) -> Bool {
+        let name = bare(called).lowercased()
+        // 처음 이름은 받아 적히는 꼴이 여럿이다.
+        let forms = name == "립싱크" ? "(?:립|맆|닙)(?:싱|씽)크|lipsync" : NSRegularExpression.escapedPattern(for: name)
+        return bare(s).lowercased().range(of: "^(?:\(opening))(?:\(forms))", options: .regularExpression) != nil
     }
 
     static func hasNumber(_ s: String) -> Bool {

@@ -270,6 +270,8 @@ if let path = value("--transcribe") {
     let why = switch kind {
     case "click": Guard.forbidden(click: [text], bundle: bundle)
     case "key": Guard.forbidden(key: Set(text.split(separator: "+").map(String.init)), bundle: bundle)
+    // 비서를 부른 말로 보는지: --guard name <말> <이름>
+    case "name": Phrases.callsMe(text, name: bundle) ? nil : "부른 말이 아님"
     // 명령과 코드 실행을 막는 규칙: 넷째 값은 그 자리를 품은 창이나 웹 영역의 제목.
     case "code-click": Guard.code(click: [text], areas: [arguments[safe: 4] ?? ""], bundle: bundle, count: Int(arguments[safe: 5] ?? "") ?? 1)
     case "code-key": Guard.code(key: Set(text.split(separator: "+").map(String.init)), areas: [arguments[safe: 4] ?? ""], bundle: bundle)

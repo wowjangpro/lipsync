@@ -31,6 +31,13 @@ final class Voice {
     private var diarizer: DiarizerManager?
     /// 방금 들은 말이 속한 목소리.
     private var pending: Int?
+    /// 방금 들은 말의 목소리 특징.
+    private var heardPrint: [Float]?
+    /// 지금 하는 일을 시킨 목소리. 주인을 아직 익히는 중일 때, 일이 끝날 때까지만 기준으로 쓴다. 파일로 남기지 않는다.
+    private var boss: [Float]?
+    /// 비서에게 넘겼고 아직 비서에게 한 말인지 가려지지 않은 말들. 그 목소리 특징과 넘긴 때.
+    private var awaiting: [Int: (print: [Float]?, at: Date)] = [:]
+    private var deciding: Bool { awaiting.values.contains { Date().timeIntervalSince($0.at) < 20 } }
     /// 비서에게 넘긴 말과 그 목소리. 비서가 자기에게 한 말로 받아들이면 그 목소리가 시킨 것으로 센다.
     private var sent: [Int: Int] = [:]
     /// 다른 목소리라 넘긴 마지막 말.
@@ -78,13 +85,56 @@ final class Voice {
         return size > 0 ? mixed.map { $0 / size } : a
     }
 
-    /// 이 말을 비서에게 넘겨도 되는지.
-    func accepts(_ samples: [Float], text: String) -> Bool {
+    /// 하던 일이 끝났다. 그 일을 시킨 목소리는 잊는다.
+    func taskEnded() {
+        if boss != nil { onLog("일이 끝나 일을 시킨 목소리를 잊음") }
+        boss = nil
+    }
+
+    /// 주인을 익히는 중에 일하는 동안 들린 말: 그 일을 시킨 목소리이거나 비서의 이름을 부른 말만 넘긴다.
+    /// 일을 시킨 목소리가 없으면(글로 시킨 일) 이름을 부른 말만 넘기고, 그 말이 받아들여지면 그 목소리가 기준이 된다.
+    private func fromBoss(_ print: [Float]?, text: String, seconds: Double) -> Bool {
+        if Phrases.callsMe(text, name: Prefs.callName) {
+            onLog("비서를 불러서 받음")
+            return true
+        }
+        // 일을 시킨 말이 비서에게 한 말인지 아직 가려지는 중이면 기준이 없다. 그동안은 모두 받는다.
+        guard let boss else {
+            if deciding { return true }
+            onLog("일을 시킨 목소리가 없어 비서를 부른 말만 받음")
+            return false
+        }
+        guard let print else {
+            onLog("짧아서 누구 목소리인지 가릴 수 없어 넘김")
+            return false
+        }
+        let d = Self.distance(boss, print)
+        onLog(String(format: "일을 시킨 목소리와의 거리 %.2f (%.1f초)", d, seconds))
+        guard d < Self.limit else { return false }
+        if d < 0.25, seconds >= 2 { self.boss = Self.blend(boss, print, 0.1) }
+        return true
+    }
+
+    /// 이 말을 비서에게 넘겨도 되는지. working: 비서가 일을 하고 있는 중인지.
+    func accepts(_ samples: [Float], text: String, working: Bool = false) -> Bool {
         pending = nil
+        heardPrint = nil
+        if !working { taskEnded() }
         let seconds = Double(samples.count) / 16000
-        // 멈추라는 말과 아주 짧은 말은 누구 목소리든 받는다. 멈추는 것은 틀려도 안전한 쪽이다.
-        guard state.mode != "off", let diarizer, seconds >= Self.shortest, !Phrases.isStop(text),
-              let print = try? diarizer.extractSpeakerEmbedding(from: samples), diarizer.validateEmbedding(print) else { return true }
+        // 멈추라는 말은 누구 목소리든 받는다. 멈추는 것은 틀려도 안전한 쪽이다.
+        guard state.mode != "off", let diarizer, !Phrases.isStop(text) else { return true }
+        let made = seconds >= Self.shortest ? (try? diarizer.extractSpeakerEmbedding(from: samples)).flatMap { diarizer.validateEmbedding($0) ? $0 : nil } : nil
+        // 주인을 익히는 중이고 일하는 중이면, 아주 짧은 말도 그 일을 시킨 목소리인지 가릴 수 없어 넘기지 않는다.
+        if state.mode != "locked", working, made == nil {
+            guard fromBoss(nil, text: text, seconds: seconds) else {
+                skipped = Array((skipped + [(text, [])]).suffix(5))
+                return false
+            }
+            return true
+        }
+        // 주인이 정해져 있으면 아주 짧은 말은 누구 목소리든 받는다.
+        guard let print = made else { return true }
+        heardPrint = print
         if state.mode == "locked", let owner = state.owner {
             let d = Self.distance(owner, print)
             onLog(String(format: "목소리 거리 %.2f (%.1f초)", d, seconds))
@@ -115,7 +165,10 @@ final class Voice {
         }
         onLog("목소리 \(state.groups.count)가지, 지금 말은 \((pending ?? -1) + 1)번")
         save()
-        return true
+        guard working, !fromBoss(print, text: text, seconds: seconds) else { return true }
+        passed = (text, print)
+        skipped = Array((skipped + [(text, print)]).suffix(5))
+        return false
     }
 
     enum Who { case owner, other, tooShort, undecided }
@@ -123,8 +176,10 @@ final class Voice {
 
     /// 말이 끝나기 전에, 지금 들리는 소리가 주인 목소리인지 미리 가린다.
     /// 주인이 정해지지 않았으면 undecided, 소리가 모자라 아직 가릴 수 없으면 tooShort.
-    func glance(_ samples: [Float]) -> Who {
-        guard state.mode == "locked", let owner = state.owner, let diarizer else { return .undecided }
+    func glance(_ samples: [Float], working: Bool = false) -> Who {
+        // 주인을 익히는 중에 일하고 있으면 그 일을 시킨 목소리를 기준으로 본다. 기준이 없으면 이름을 부른 말만 받으니 손을 멈추지 않는다.
+        if state.mode == "learning", working, diarizer != nil, boss == nil, !deciding { return .other }
+        guard let diarizer, let owner = state.mode == "locked" ? state.owner : (state.mode == "learning" && working ? boss : nil) else { return .undecided }
         // 말하는 내내 여러 번 불린다. 방금 가린 것은 잠깐 그대로 쓴다.
         if Date().timeIntervalSince(glance.at) < 0.4 { return glance.who }
         var who = Who.tooShort
@@ -181,17 +236,25 @@ final class Voice {
     }
 
     /// 글로 넣은 말처럼 목소리가 없는 말이다.
-    func clear() { pending = nil }
+    func clear() { pending = nil; heardPrint = nil }
 
     /// 방금 가린 말을 이 번호로 비서에게 넘긴다.
     func mark(_ uid: Int) {
         if let i = pending { sent[uid] = i }
         pending = nil
+        awaiting[uid] = (heardPrint, Date())
+        heardPrint = nil
+        if awaiting.count > 40 { awaiting = awaiting.filter { $0.key > uid - 40 } }
         if sent.count > 40 { sent = sent.filter { $0.key > uid - 40 } }
     }
 
     /// 비서가 그 말을 자기에게 한 말로 받아들였는지 알려 왔다. 받아들였으면 그 목소리가 일을 시킨 것으로 센다.
     func verdict(_ uid: Int, heeded: Bool) {
+        // 기준이 없을 때 처음 받아들여진 말의 목소리가 그 일을 시킨 목소리다.
+        if let said = awaiting.removeValue(forKey: uid), heeded, boss == nil, state.mode == "learning", let print = said.print {
+            boss = print
+            onLog("이 말의 목소리를 일을 시킨 목소리로 삼음")
+        }
         guard let i = sent.removeValue(forKey: uid), heeded, state.mode == "learning", state.groups.indices.contains(i) else { return }
         state.groups[i].asked += 1
         onLog("목소리 \(i + 1)번이 시킨 일 \(state.groups[i].asked)번")
@@ -209,7 +272,7 @@ final class Voice {
         case "locked": "주인 목소리가 정해져 있어 그 목소리의 말만 전한다. 멈추라는 말과 1초보다 짧은 말, 글로 입력한 말은 누구 것이든 전한다."
         case "off": "사용자가 꺼서 누구의 말이든 전한다." + (state.owner == nil ? "" : " 익혀 둔 주인 목소리는 남아 있다.")
         default: diarizer == nil ? "목소리 구분을 쓸 수 없어 누구의 말이든 전한다."
-            : "주인 목소리를 익히는 중이라 누구의 말이든 전한다. 일을 시킨 말 \(state.groups.reduce(0) { $0 + $1.asked })번 / \(Self.need)번, 들은 목소리 \(state.groups.count)가지."
+            : "주인 목소리를 익히는 중이다. 쉬고 있을 때는 누구의 말이든 전하고, 일하는 중에는 그 일을 시킨 목소리의 말과 '\(Prefs.callName)'(이)라고 부른 말, 멈추라는 말만 전한다. 글로 시킨 일은 처음에 그 이름으로 부른 목소리가 기준이 된다. 일을 시킨 말 \(state.groups.reduce(0) { $0 + $1.asked })번 / \(Self.need)번, 들은 목소리 \(state.groups.count)가지."
         }
     }
 
@@ -217,7 +280,9 @@ final class Voice {
     func adopt(_ i: Int) {
         guard skipped.indices.contains(i) else { return }
         let p = skipped.remove(at: i)
+        guard !p.print.isEmpty else { return }
         if let owner = state.owner { state.owner = Self.blend(owner, p.print, 0.4) }
+        else if let boss { self.boss = Self.blend(boss, p.print, 0.4) } else { boss = p.print }
         if passed?.text == p.text { passed = nil }
         save()
     }
@@ -237,6 +302,7 @@ final class Voice {
         case "mine":
             guard let p = passed else { return ("다른 목소리라고 넘긴 말이 없다. " + status, true) }
             if let owner = state.owner { state.owner = Self.blend(owner, p.print, 0.4) }
+            else if let boss { self.boss = Self.blend(boss, p.print, 0.4) } else { boss = p.print }
             passed = nil
             save()
             return ("넘겼던 말: \"\(p.text)\". 그 목소리도 주인으로 듣도록 기준을 고쳤다. 그 말이 시키는 일이면 지금 한다. " + status, false)
