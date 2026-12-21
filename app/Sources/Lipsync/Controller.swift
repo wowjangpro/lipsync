@@ -917,9 +917,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func toggleListening() {
         // 점검 실행: 주변 소리가 시험에 섞이지 않게 듣지 않고 돌릴 수 있다. 시킬 말은 --do 와 LIPSYNC_PROBE_THEN 으로만 들어온다.
         if probe != nil, ProcessInfo.processInfo.environment["LIPSYNC_PROBE_DEAF"] != nil, !ears.listening { return }
+        // 켜는 중의 누름은 받지 않는다. 화면에는 아직 꺼짐으로 보여 한 번 더 누르기 쉬운데, 그것을 끄기로 받으면 켜지자마자 꺼진다.
+        if ears.starting { return }
         Task {
-            if ears.listening || ears.starting {
-                // 켜는 중이면 다 켜진 뒤에 꺼진다.
+            if ears.listening {
                 await ears.stop()
                 if !busy { await op.eyes.stop() }
                 model.heard = ""
@@ -927,7 +928,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 do {
                     ears.wantsEchoCancelling = filtersSpeakers
                     try await ears.start()
-                    // 켜는 중에 다시 눌러 그만둔 경우에는 화면을 보지 않는다.
+                    // 켜는 동안 끄라는 말이 들어와 꺼진 경우에는 화면을 보지 않는다.
                     if ears.listening { _ = try await op.observe() }
                 } catch { show(error.localizedDescription, fix: (error as? Failure)?.fix) }
             }
@@ -1024,7 +1025,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             i.state = on ? .on : .off
             menu.addItem(i)
         }
-        add(ears.listening ? "듣기 끄기 (\(Prefs.hotKeyLabel))" : "듣기 켜기 (\(Prefs.hotKeyLabel))", #selector(toggleListening))
+        add(ears.starting ? "듣기 켜는 중…" : ears.listening ? "듣기 끄기 (\(Prefs.hotKeyLabel))" : "듣기 켜기 (\(Prefs.hotKeyLabel))", #selector(toggleListening))
         add("답을 소리로 읽기", #selector(toggleSpeaks), on: speaks)
         add("글로 시키기… (\(Prefs.typeKeyLabel))", #selector(typeRequest))
         add("캐릭터 보이기", #selector(togglePanel), on: panel.isVisible)

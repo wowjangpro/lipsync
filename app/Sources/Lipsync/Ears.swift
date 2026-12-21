@@ -64,9 +64,12 @@ final class Ears {
         }
         listening = true
         // 켜는 동안 들어온 끄기를 버리면 마이크가 켜진 채 남는다.
+        // starting 을 올린 채로 여기서 닫는다. 닫는 동안 들어온 start() 가 함께 돌지 않게 한다.
         if cancelled {
-            starting = false
-            await stop()
+            listening = false
+            input.removeTap(onBus: 0)
+            engine.stop()
+            await close()
         }
     }
 
