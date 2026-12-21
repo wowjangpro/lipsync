@@ -132,7 +132,8 @@ final class Voice {
         // 주인을 익히는 중이고 일하는 중이면, 아주 짧은 말도 그 일을 시킨 목소리인지 가릴 수 없어 넘기지 않는다.
         if state.mode != "locked", working, made == nil {
             guard fromBoss(nil, text: text, seconds: seconds) else {
-                skipped = Array((skipped + [(text, [])]).suffix(5))
+                // 목소리 특징이 없어 나중에 내 말이었다고 바로잡을 수 없다. 앞서 넘긴 다른 말이 대신 쓰이지 않게 지운다.
+                passed = nil
                 return false
             }
             return true
@@ -241,14 +242,16 @@ final class Voice {
     }
 
     /// 글로 넣은 말처럼 목소리가 없는 말이다.
-    func clear() { pending = nil; heardPrint = nil }
+    func clear() { pending = nil; heardPrint = nil; heardIdle = false }
 
     /// 방금 가린 말을 이 번호로 비서에게 넘긴다.
-    func mark(_ uid: Int) {
+    func mark(_ uid: Int, spoken: Bool = true) {
         if let i = pending { sent[uid] = i }
         pending = nil
-        awaiting[uid] = (heardPrint, Date(), heardIdle)
+        // 글로 넣은 말은 목소리가 없어 기준을 세우는 데 쓰지 않는다.
+        if spoken { awaiting[uid] = (heardPrint, Date(), heardIdle) }
         heardPrint = nil
+        heardIdle = false
         if awaiting.count > 40 { awaiting = awaiting.filter { $0.key > uid - 40 } }
         if sent.count > 40 { sent = sent.filter { $0.key > uid - 40 } }
     }

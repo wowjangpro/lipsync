@@ -197,6 +197,17 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         m.onPanel = { [weak self] on in if on { self?.panel.orderFrontRegardless() } else { self?.panel.orderOut(nil) } }
         m.onHotKey = { [weak self] in self?.bindHotKey() ?? false }
         m.onTypeKey = { [weak self] in self?.bindTypeKey() ?? false }
+        // 새 조합을 받는 동안에는 걸어 둔 단축키를 풀어, 그 조합을 눌러도 설정 창이 받게 한다.
+        m.onRecording = { [weak self] on in
+            guard let self else { return }
+            if on {
+                [self.hotKey, self.typeKey].compactMap { $0 }.forEach { UnregisterEventHotKey($0) }
+                (self.hotKey, self.typeKey) = (nil, nil)
+            } else {
+                _ = self.bindHotKey()
+                _ = self.bindTypeKey()
+            }
+        }
         m.onSpeaks = { [weak self] on in self?.speaks = on }
         m.onFilter = { [weak self] on in if on != self?.filtersSpeakers { self?.toggleEcho() } }
         m.onVoice = { [weak self] action in
@@ -480,7 +491,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // 멈추라는 말과 글로 넣은 말, 앱이 보낸 소식은 바로 센다. 끊길 조작이 없을 때도 바로 센다.
         let gated = spoken && !fromApp && !halted
         if gated, busy || op.realtime { unjudged.insert(uid) } else { op.voiceCount += 1 }
-        if fromApp { voice.clear() } else { voice.mark(uid) }
+        if fromApp { voice.clear() } else { voice.mark(uid, spoken: spoken) }
         model.step = ""
         lastError = ""
         let fresh = !busy
@@ -860,6 +871,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func setBusy(_ on: Bool, clearsReply: Bool = true) {
         busy = on
+        // 하던 일이 없어지면 그 일을 시킨 목소리는 잊는다. 다음 일은 글이나 일정으로 시작될 수도 있다.
+        if !on, !keeping { voice.taskEnded() }
         if !on {
             panel.home()
             (model.task, asked) = ("", "")
