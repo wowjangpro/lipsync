@@ -3,7 +3,8 @@
 set -euo pipefail
 root="${0:A:h:h}"
 "$root/scripts/make-signing-cert.sh"
-(cd "$root/brain" && npm ci --silent && npm run --silent check)
+# 승인 대답 판정을 합치는 규칙이 틀어진 채로는 묶음을 만들지 않는다. 모델도 화면도 쓰지 않는 점검이다.
+(cd "$root/brain" && npm ci --silent && npm run --silent check && npm run --silent judge-check)
 (cd "$root/app" && swift build -c release)
 
 app="$root/dist/Lipsync.app"
