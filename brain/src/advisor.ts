@@ -1,4 +1,4 @@
-import { createSdkMcpServer, query, tool, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
+import { createSdkMcpServer, query, tool, type Options, type Query, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
 import { z } from 'zod'
 import * as notes from './notes.ts'
 import { ADVISOR_PROMPT } from './prompt.ts'
@@ -15,6 +15,8 @@ const DEPTH = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 const EFFORT = (process.env.LIPSYNC_ADVISOR_EFFORT || DEPTH[Math.max(DEPTH.indexOf((process.env.LIPSYNC_EFFORT || 'low') as (typeof DEPTH)[number]), 1)]) as (typeof DEPTH)[number]
 /** 화면 그림이 쌓이면 느려지므로 이만큼 물으면 새 대화로 바꾼다. */
 const MAX_ASKS = Number(process.env.LIPSYNC_ADVISOR_MAX_ASKS) || 12
+/** 한 번 묻고 닫는 대화를 한꺼번에 이만큼까지 연다. */
+const MAX_ONCE = 3
 
 type Block = { type: 'text'; text: string } | { type: 'image'; source: { type: 'base64'; media_type: 'image/jpeg'; data: string } }
 
@@ -139,28 +141,27 @@ const maxAsks = opts.maxAsks ?? MAX_ASKS
 let talk: Talk | null = null
 let line: Promise<unknown> = Promise.resolve()
 
+const options = (): Options => ({
+  model: opts.model ?? MODEL,
+  ...(opts.effort === null ? {} : { effort: opts.effort ?? EFFORT }),
+  systemPrompt,
+  tools: opts.noWeb ? [] : ['WebSearch', 'WebFetch'],
+  hooks: opts.noWeb ? {} : webHooks,
+  mcpServers: servers(),
+  strictMcpConfig: true,
+  allowedTools: opts.noWeb ? allowed : [...allowed, 'WebSearch', 'WebFetch'],
+  maxTurns: 30,
+  permissionMode: 'dontAsk',
+  settingSources: [],
+  persistSession: false,
+  env: childEnv(),
+  stderr: (l) => console.error(l),
+})
+
 function open(): Talk {
   const mine: Talk = { inbox: new Inbox(), asks: 0, waiting: null }
   talk = mine
-  const session = query({
-    prompt: mine.inbox,
-    options: {
-      model: opts.model ?? MODEL,
-      ...(opts.effort === null ? {} : { effort: opts.effort ?? EFFORT }),
-      systemPrompt,
-      tools: opts.noWeb ? [] : ['WebSearch', 'WebFetch'],
-      hooks: opts.noWeb ? {} : webHooks,
-      mcpServers: servers(),
-      strictMcpConfig: true,
-      allowedTools: opts.noWeb ? allowed : [...allowed, 'WebSearch', 'WebFetch'],
-      maxTurns: 30,
-      permissionMode: 'dontAsk',
-      settingSources: [],
-      persistSession: false,
-      env: childEnv(),
-      stderr: (l) => console.error(l),
-    },
-  })
+  const session = query({ prompt: mine.inbox, options: options() })
   void (async () => {
     let said: string[] = []
     try {
@@ -224,12 +225,83 @@ function ask(content: Block[], limitSec: number): Promise<string> {
   line = next
   return next
 }
-return { ask, warm }
+/** 한 번 묻고 닫는 대화들을 끝내는 손잡이. 연 순서대로 있다. */
+const live: ((text: string) => void)[] = []
+
+/**
+ * 새 대화를 열어 한 번만 묻고 닫는다. 앞서 물은 것이 이 답에 남지 않고, 다른 물음 뒤에 줄을 서지도 않는다.
+ * 대답하지 못하면 빈 글을 준다. drop 을 부르면 답을 기다리지 않고 빈 글로 끝낸다.
+ */
+function once(content: Block[], limitSec: number): { answer: Promise<string>; drop: () => void } {
+  // 자리가 찼으면 새 물음을 기다리게 하지 않고 가장 오래된 물음을 답 없이 끝낸다.
+  if (live.length >= MAX_ONCE) {
+    console.error(`${name}: 자리가 차서 가장 오래된 물음을 답 없이 끝냄`)
+    live[0]!('')
+  }
+  const inbox = new Inbox()
+  let session: Query | undefined
+  let timer: NodeJS.Timeout | undefined
+  let done = false
+  let resolve: (text: string) => void = () => {}
+  const answer = new Promise<string>((r) => (resolve = r))
+  const end = (text: string) => {
+    if (done) return
+    done = true
+    clearTimeout(timer)
+    live.splice(live.indexOf(end), 1)
+    inbox.close()
+    try {
+      session?.close()
+    } catch (e) {
+      console.error(`${name} 대화를 닫지 못함:`, e)
+    }
+    resolve(text)
+  }
+  live.push(end)
+  timer = setTimeout(() => {
+    console.error(`${name}이 ${limitSec}초 안에 답하지 못함`)
+    end('')
+  }, limitSec * 1000)
+  try {
+    session = query({ prompt: inbox, options: options() })
+  } catch (e) {
+    console.error(`${name} 대화를 열지 못함:`, e)
+    end('')
+    return { answer, drop: () => {} }
+  }
+  inbox.push({ type: 'user', parent_tool_use_id: null, message: { role: 'user', content } })
+  const mine = session
+  void (async () => {
+    const said: string[] = []
+    try {
+      for await (const m of mine) {
+        if (m.type === 'assistant') {
+          if (m.error) console.error(`${name} 오류: ${m.error}`)
+          else for (const b of m.message.content) if (b.type === 'text' && b.text.trim()) said.push(b.text.trim())
+        } else if (m.type === 'result') {
+          end(said.at(-1) ?? '')
+          return
+        }
+      }
+    } catch (e) {
+      if (!done) console.error(`${name} 오류:`, e)
+    }
+    end('')
+  })()
+  return { answer, drop: () => end('') }
+}
+return { ask, warm, once }
 }
 
 const advisor = role('감독', ADVISOR_PROMPT, () => ({ eyes: makeEyes() }), ['mcp__eyes'])
 export const ask = advisor.ask
 export const warm = advisor.warm
+
+/**
+ * 승인을 기다리는 중에 들린 말의 판단. 지침과 모델과 생각 깊이는 감독과 같고, 들린 말 하나마다 깨끗한 새 대화에서 묻는다.
+ * 앞서 들린 옆 소리와 앞선 판정이 다음 판단을 끌고 가지 않게 한다. 받은 글만으로 답하므로 도구는 주지 않는다.
+ */
+export const askOnce = role('승인 판단', ADVISOR_PROMPT, () => ({}), [], { noWeb: true }).once
 
 /** 지금 화면을 감독에게 보일 꼴로 가져온다. */
 export async function screen(): Promise<Block[]> {

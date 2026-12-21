@@ -23,6 +23,8 @@ final class PanelModel: ObservableObject {
     /// 마이크가 켜져 있다. 작업 중에도 계속 듣는다.
     @Published var hearing = false
     @Published var question: String?
+    /// 물음 아래에 보이는 안내. 말로 승인이 안 된 까닭을 알린다.
+    @Published var questionNote: String?
     /// 승인 창에서 승인을 앞세울지. 사용자가 바로 그 일을 시켰을 때만 그렇고, 아니면 안전한 쪽인 취소를 앞세운다.
     @Published var favorsApprove = false
     @Published var draft = ""
@@ -175,6 +177,9 @@ struct PanelView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     if let q = model.question {
                         Text("실행할까요? \(q)").font(.system(size: 13, weight: .semibold)).foregroundStyle(.white).fixedSize(horizontal: false, vertical: true)
+                        if let note = model.questionNote {
+                            Text(note).font(.caption).foregroundStyle(.white.opacity(0.8)).fixedSize(horizontal: false, vertical: true)
+                        }
                         // 두 단추가 같은 모양으로 붙어 있으면 잘못 누르기 쉽다. 양 끝으로 떼어 놓고, 눌러도 되는 쪽 하나만 채워서 앞세운다.
                         // 자리는 바꾸지 않는다: 취소는 늘 왼쪽, 승인은 늘 오른쪽. 시스템 단추는 글쇠를 받지 않는 이 창에서 둘 다 회색으로 보여 직접 그린다.
                         HStack(spacing: 8) {

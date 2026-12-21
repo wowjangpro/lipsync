@@ -454,6 +454,19 @@ final class Voice {
         return who
     }
 
+    /// 방금 들은 말의 목소리가 기준 목소리로 확인됐는지. known: 기준과 가깝다. other: 기준과 멀다. unsure: 가릴 수 없다.
+    enum Speaker { case known, other, unsure }
+
+    /// 방금 accepts 가 본 말(그 뒤 clear 나 mark 가 불리기 전)의 목소리를 기준과 견준다. 읽기만 하고 아무것도 바꾸지 않는다.
+    /// 기준은 주인이 정해졌으면 주인 목소리, 익히는 중이면 지금 일을 시킨 목소리다. 일을 시작한 말이나 이름을 부른 말에서 오지 않은 기준은 치지 않는다.
+    /// 짧아서 특징이 없거나, 기준이 없거나, 꺼 두었거나, 모델이 없으면 unsure 다.
+    func lastSpeaker() -> Speaker {
+        guard state.mode != "off", diarizer != nil, let print = heardPrint else { return .unsure }
+        // 트랙 A 병합 뒤 고칠 자리: 방금 본 덩어리에 다른 목소리 조각이 섞였다는 값을 여기서 읽어, 섞였으면 unsure 로 답한다.
+        guard let base = state.mode == "locked" ? state.owner : (bossSoft ? nil : boss) else { return .unsure }
+        return Self.distance(base, print) < Self.limit ? .known : .other
+    }
+
     // MARK: - 직접 등록
 
     /// 문장 몇 개를 읽어 주인 목소리를 바로 정한다.

@@ -31,6 +31,8 @@ export interface Heard {
   voices?: string
   /** judge 가 채운다. 받아들인 말이 voices 에 적힌 몇째 목소리의 부분이었는지. 듣는 담당이 분명히 짚었을 때만 있다. */
   voice?: number
+  /** 앱이 사용자에게 해도 되는지 묻고 대답을 기다리는 동작. 묻고 있지 않으면 비운다. */
+  asking?: string
 }
 
 /** 목소리 표기에 쓰이는 차례 말. 앱이 적는 말과 같아야 한다. */
@@ -46,6 +48,7 @@ export async function judge(h: Heard): Promise<boolean | null> {
     h.doing && `[비서가 받은 일]\n${h.doing.slice(0, 600)}`,
     h.todos && `[할 일 목록]\n${h.todos.slice(0, 600)}`,
     h.lastAnswer && `[비서가 마지막으로 한 답]\n${h.lastAnswer.slice(0, 400)}`,
+    h.asking && `[앱이 사용자에게 묻고 대답을 기다리는 것]\n${h.asking.slice(0, 600)}, 실행할까요?`,
     h.before && `[바로 앞에 들은 말] "${h.before.text}" (그 말이 끝나고 ${h.before.after.toFixed(1)}초 뒤에 이 말이 시작됐다)`,
     `[들린 말]\n${h.text}${h.voices ? `\n${h.voices}` : ''}`,
     h.voices && LISTENER_VOICES,

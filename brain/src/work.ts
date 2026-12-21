@@ -194,13 +194,19 @@ export async function yesNo(question: string): Promise<boolean | undefined> {
   return undefined
 }
 
-/** 승인을 기다리는 중에 들린 말이 승인인지 감독이 정한다. 분명하지 않으면 null. */
-export async function approval(what: string, heard: string): Promise<boolean | null> {
-  const text = await advisor.ask([{ type: 'text', text: `[승인]\n앱이 사용자에게 이 동작을 해도 되는지 물었다: ${what}\n그 뒤 마이크로 들린 말: ${heard}\n\n${facts()}` }], 30)
-  console.error(`감독의 승인 판단: ${text.slice(0, 200) || '(없음)'}`)
-  if (/^\s*승인/.test(text)) return true
-  if (/^\s*거절/.test(text)) return false
-  return null
+/**
+ * 승인을 기다리는 중에 들린 말이 승인인지 감독이 정한다. 분명하지 않으면 null.
+ * 말마다 깨끗한 새 대화에서 묻는다. drop 을 부르면 답을 기다리지 않고 모름으로 끝낸다.
+ */
+export function approval(what: string, heard: string): { verdict: Promise<boolean | null>; drop: () => void } {
+  const asked = advisor.askOnce([{ type: 'text', text: `[승인]\n앱이 사용자에게 이 동작을 해도 되는지 물었다: ${what}\n그 뒤 마이크로 들린 말: ${heard}\n\n${facts()}` }], 30)
+  const verdict = asked.answer.then((text) => {
+    console.error(`감독의 승인 판단: ${text.slice(0, 200) || '(없음)'}`)
+    if (/^\s*승인/.test(text)) return true
+    if (/^\s*거절/.test(text)) return false
+    return null
+  })
+  return { verdict, drop: asked.drop }
 }
 
 /** 일정으로 시작한 일에서, 하려는 동작이 사용자가 일정을 걸 때 미리 허락한 범위 안인지 감독이 정한다. */
