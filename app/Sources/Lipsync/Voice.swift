@@ -194,7 +194,11 @@ final class Voice {
         if let base, let whole {
             let d = Self.distance(base, whole)
             heardTally.whole = d
-            if d < Self.sure { return false }
+            // 특징은 소리의 앞 10초에서만 나온다. 그보다 긴 덩어리는 뒤에 다른 목소리가 붙어도 거리에 드러나지 않으니 건너뛰지 않는다.
+            if d < Self.sure, samples.count <= 160000 {
+                onLog(String(format: "덩어리 전체가 기준 목소리와 가까워(%.2f) 조각을 따로 재지 않음", d))
+                return false
+            }
         }
         // 기준이 있으면 그 기준과, 없으면 조각끼리 견준다. 조각끼리는 더 길어야 믿을 수 있다.
         let least = base == nil ? Self.pairShortest : Self.shortest
