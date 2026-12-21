@@ -480,7 +480,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 probe?.log("기준과 다른 목소리라 승인 대답으로 보내지 않음")
                 return
             }
-            probe?.log("승인 대답인지 감독에게 물음 (물음 \(ticket.question), 말 \(ticket.utterance), 목소리 \(ticket.voice))")
+            probe?.log("승인 대답인지 감독에게 물음 (물음 \(ticket.question), 말 \(ticket.utterance), 목소리 \(Approval.name(ticket.voice)))")
             return brain.judge(text, what: what, question: ticket.question, utterance: ticket.utterance, before: before, rest: rest)
         }
         let stopped = halted
@@ -608,20 +608,15 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .halted: stopping = false
         case .judged(let ok, let text, let question, let said):
             probe?.log("감독의 승인 판단: \(ok.map { $0 ? "승인" : "거절" } ?? "모름")")
-            switch approval.judged(question: question, utterance: said, ok: ok) {
-            case .drop: probe?.log("지난 물음의 판정이라 버림")
-            case .leave: break
-            case .approve: reply(true)
-            case .reject:
-                reply(false)
-                // 거절하며 한 말에는 고칠 내용이 들어 있을 수 있다.
-                askClaude(text)
-            case .guide(let first):
-                // 감독은 승인으로 보았지만 누구 목소리인지 확인하지 못했다. 물음은 그대로 두고 단추로 승인해 달라고 알린다.
-                probe?.log("목소리를 확인하지 못해 말로는 승인하지 않고 단추로 승인해 달라고 알림")
-                model.questionNote = Approval.guide
-                if first, speaks, probe == nil { speaker.say(Approval.guide) }
+            // 무엇을 할지는 Approval 이 정한다. 여기서는 갈래를 나누지 않고 받은 값대로 하기만 한다.
+            let step = approval.judged(question: question, utterance: said, ok: ok)
+            if let line = step.log { probe?.log(line) }
+            if let note = step.note {
+                model.questionNote = note
+                if step.speaksNote, speaks, probe == nil { speaker.say(note) }
             }
+            if let decided = step.answer { reply(decided) }
+            if step.handsOver { askClaude(text) }
         case .schedule(let next, let count):
             nextDue = next.map { Date(timeIntervalSince1970: $0) }
             probe?.log("걸린 일정 \(count)개" + (nextDue.map { String(format: ", 다음은 %.0f초 뒤", $0.timeIntervalSinceNow) } ?? ""))

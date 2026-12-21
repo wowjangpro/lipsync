@@ -1,6 +1,7 @@
 import { query, type Query, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
 import { HEED, IGNORE, SYSTEM_PROMPT } from './prompt.ts'
 import * as advisor from './advisor.ts'
+import { makeJudge } from './approve.ts'
 import { index, reflexes } from './guides.ts'
 import * as history from './history.ts'
 import * as listener from './listener.ts'
@@ -524,77 +525,28 @@ function onUser(text: string, screen: Screen, fromApp: boolean, follow?: Follow,
   })
 }
 
-/** 감독이 승인이나 거절로 답했는데 듣는 담당의 답이 아직이면 이만큼만 더 기다린다. 분명한 대답이 늦어지지 않게 하는 한도다. */
-const JUDGE_LISTENER_MS = Number(process.env.LIPSYNC_JUDGE_LISTENER_MS) || 800
-/** 지금 물음에서 들린 말들의 나간 판정. 들린 순서대로 있다. 물음 번호가 바뀌면 새로 시작한다. */
-let judgedFor: { qid: number; out: Promise<boolean | null>[] } | null = null
-
 /**
- * 승인을 기다리는 중에 들린 말 하나. 감독과 듣는 담당에게 동시에 묻고, 판정을 말 하나에 정확히 한 번 내보낸다.
- * 승인은 감독만 낸다. 듣는 담당은 무시로 보았을 때 모름으로 바꿀 수만 있고, 듣는 담당의 판정은 감독에게 가지 않는다.
+ * 승인을 기다리는 중에 들린 말 하나. 감독과 듣는 담당에게 동시에 묻고 합치는 규칙은 approve.ts 에 있다.
+ * 듣는 담당에게는 평소의 사실에, 앱이 묻고 대답을 기다리는 동작을 더해 준다. 바로 앞에 들은 말과 간격은 듣는 담당만 받는다.
  */
-function onJudge(m: Extract<FromApp, { t: 'judge' }>) {
-  const began = Date.now()
-  const since = () => ((Date.now() - began) / 1000).toFixed(1)
-  // 같은 물음에서 먼저 들린 말들. 번호가 없는 말은 묶지 않는다.
-  let earlier: Promise<boolean | null>[] = []
-  if (m.qid !== undefined) {
-    if (judgedFor?.qid !== m.qid) judgedFor = { qid: m.qid, out: [] }
-    earlier = [...judgedFor.out]
-  }
-  let why = ''
-  const supervisor = work.approval(m.what, m.text)
-  /** 듣는 담당의 답. 아직 오지 않았으면 undefined. */
-  let heeded: boolean | null | undefined
-  const ear = !listener.enabled ? null : listener.judge({
-    text: m.text,
-    working: unanswered > 0,
-    doing: saids.join(' / ') || (todos.keeping()?.what ?? ''),
-    todos: todos.text(),
-    lastAnswer: answers.at(-1) ?? recent.at(-1)?.answer ?? '',
-    before: m.follow && { text: m.follow.before, after: m.follow.after },
-    asking: m.what,
-  }).catch(() => null).then((v) => (heeded = v))
-  const own = new Promise<boolean | null>((resolve) => {
-    let settled = false
-    const settle = (v: boolean | null, reason = '') => {
-      if (settled) return
-      settled = true
-      why = reason
-      resolve(v)
-    }
-    // 듣는 담당이 무시로 보면 감독의 답을 기다리지 않고 모름으로 끝내고, 감독에게 묻던 대화는 버린다.
-    // 감독의 답이 이미 나간 뒤에 온 무시는 쓰지 않는다.
-    void ear?.then((v) => {
-      if (v !== false || settled) return
-      settle(null, '듣는 담당이 무시함')
-      supervisor.drop()
-    })
-    void supervisor.verdict.catch(() => null).then(async (v) => {
-      if (v === null) return settle(null)
-      if (ear && heeded === undefined) await Promise.race([ear, new Promise((r) => setTimeout(r, JUDGE_LISTENER_MS))])
-      if (heeded === false) settle(null, '듣는 담당이 무시함')
-      else settle(v)
-    })
-  })
-  // 승인은 같은 물음에서 먼저 들린 말의 판정이 다 난 뒤에 내보낸다. 뒤 말의 빠른 승인이 앞 말의 느린 거절을 앞지르지 않게 한다.
-  // 앞 말이 거절로 끝났으면 뒤 말의 승인은 모름으로 바꾼다. 모름과 거절은 기다리지 않고 바로 내보낸다.
-  let waited = 0
-  const out = own.then(async (v) => {
-    if (v !== true || !earlier.length) return v
-    const from = Date.now()
-    const before = await Promise.all(earlier)
-    waited = (Date.now() - from) / 1000
-    if (!before.includes(false)) return true
-    why = '앞 말이 거절됨'
-    return null
-  })
-  if (m.qid !== undefined && judgedFor?.qid === m.qid) judgedFor.out.push(out)
-  void out.then((ok) => {
-    console.error(`승인 대답 판정${m.qid === undefined ? '' : ` (물음 ${m.qid}, 말 ${m.uid ?? '?'})`}: ${ok === null ? '모름' : ok ? '승인' : '거절'}${why && ` (${why})`} ${since()}초${waited ? `, 앞 말의 판정을 기다린 시간 ${waited.toFixed(1)}초` : ''} "${m.text.slice(0, 40)}"`)
-    send({ t: 'judged', ok, text: m.text, ...(m.qid === undefined ? {} : { qid: m.qid }), ...(m.uid === undefined ? {} : { uid: m.uid }) })
-  })
-}
+const onJudge = makeJudge<Extract<FromApp, { t: 'judge' }>>({
+  supervisor: (m) => work.approval(m.what, m.text),
+  ...(listener.enabled && {
+    listener: (m) => listener.judge({
+      text: m.text,
+      working: unanswered > 0,
+      doing: saids.join(' / ') || (todos.keeping()?.what ?? ''),
+      todos: todos.text(),
+      lastAnswer: answers.at(-1) ?? recent.at(-1)?.answer ?? '',
+      before: m.follow && { text: m.follow.before, after: m.follow.after },
+      asking: m.what,
+    }),
+  }),
+  // 분명한 대답이 늦어지지 않게 하는 한도다.
+  listenerMs: Number(process.env.LIPSYNC_JUDGE_LISTENER_MS) || 800,
+  emit: (j) => send({ t: 'judged', ...j }),
+  log: (line) => console.error(line),
+})
 
 whenForgotten((gone) => {
   recent = gone ? recent.filter((e) => !gone(e)) : []

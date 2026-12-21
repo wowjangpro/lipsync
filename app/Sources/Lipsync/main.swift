@@ -249,6 +249,10 @@ if let path = value("--transcribe") {
             case .guide(let first): first ? "안내하며 그대로 둠(처음)" : "안내하며 그대로 둠(또)"
             }
         }
+        /// 할 일이 받는 쪽에 내주는 값 전부.
+        func values(_ s: Approval.Step) -> String {
+            "답 \(s.answer.map { $0 ? "승인" : "거절" } ?? "없음"), 비서에게 넘김 \(s.handsOver ? "예" : "아니오"), 안내 \(s.note == nil ? "없음" : s.note == Approval.guide ? "있음" : "다른 글"), 소리로 읽음 \(s.speaksNote ? "예" : "아니오"), 기록 \(s.log == nil ? "없음" : "있음")"
+        }
         func word(_ ok: Bool?) -> String { ok.map { $0 ? "승인" : "거절" } ?? "모름" }
         /// 이 목소리의 말 하나가 들리고 감독의 판정이 이렇게 왔을 때 일어나는 일.
         func outcome(_ voice: Voice.Speaker, _ ok: Bool?) -> String {
@@ -258,9 +262,18 @@ if let path = value("--transcribe") {
             return show(a.judged(question: t.question, utterance: t.utterance, ok: ok))
         }
 
+        print("== 할 일마다 받는 쪽이 하게 되는 것")
+        for (step, want) in [(Approval.Step.approve, "답 승인, 비서에게 넘김 아니오, 안내 없음, 소리로 읽음 아니오, 기록 없음"),
+                             (.reject, "답 거절, 비서에게 넘김 예, 안내 없음, 소리로 읽음 아니오, 기록 없음"),
+                             (.leave, "답 없음, 비서에게 넘김 아니오, 안내 없음, 소리로 읽음 아니오, 기록 없음"),
+                             (.drop, "답 없음, 비서에게 넘김 아니오, 안내 없음, 소리로 읽음 아니오, 기록 있음"),
+                             (.guide(first: true), "답 없음, 비서에게 넘김 아니오, 안내 있음, 소리로 읽음 예, 기록 있음"),
+                             (.guide(first: false), "답 없음, 비서에게 넘김 아니오, 안내 있음, 소리로 읽음 아니오, 기록 있음")] {
+            check(show(step), values(step), want)
+        }
         print("== 승인 살림 (값만 넣음)")
         for (voice, want) in [(Voice.Speaker.known, ["승인함", "거절함", "그대로 둠"]), (.unsure, ["안내하며 그대로 둠(처음)", "거절함", "그대로 둠"]), (.other, ["보내지 않음", "보내지 않음", "보내지 않음"])] {
-            for (ok, w) in zip([true, false, nil] as [Bool?], want) { check("\(voice) 의 말에 감독이 \(word(ok))", outcome(voice, ok), w) }
+            for (ok, w) in zip([true, false, nil] as [Bool?], want) { check("\(Approval.name(voice)) 의 말에 감독이 \(word(ok))", outcome(voice, ok), w) }
         }
         do {
             // 확인된 목소리가 되는 길: 글 칸에 넣은 말과, 마이크로 들은 말의 목소리가 기준과 가까울 때뿐이다.
@@ -269,11 +282,11 @@ if let path = value("--transcribe") {
             check("물음이 없을 때 들린 말", a.heard(typed: true, spoken: false, last: last) == nil ? "보내지 않음" : "보냄", "보내지 않음")
             a.opened()
             let typed = a.heard(typed: true, spoken: false, last: last)
-            check("글 칸에 넣은 말의 목소리", "\(typed.map { "\($0.voice)" } ?? "보내지 않음"), 목소리 읽음 \(read)번", "known, 목소리 읽음 0번")
+            check("글 칸에 넣은 말의 목소리", "\(typed.map { Approval.name($0.voice) } ?? "보내지 않음"), 목소리 읽음 \(read)번", "확인됨, 목소리 읽음 0번")
             let bare = a.heard(typed: false, spoken: false, last: last)
-            check("표시 없이 넣은 말의 목소리", "\(bare.map { "\($0.voice)" } ?? "보내지 않음"), 목소리 읽음 \(read)번", "unsure, 목소리 읽음 0번")
+            check("표시 없이 넣은 말의 목소리", "\(bare.map { Approval.name($0.voice) } ?? "보내지 않음"), 목소리 읽음 \(read)번", "가릴 수 없음, 목소리 읽음 0번")
             let said = a.heard(typed: false, spoken: true, last: last)
-            check("마이크로 들은 말의 목소리", "\(said.map { "\($0.voice)" } ?? "보내지 않음"), 목소리 읽음 \(read)번", "known, 목소리 읽음 1번")
+            check("마이크로 들은 말의 목소리", "\(said.map { Approval.name($0.voice) } ?? "보내지 않음"), 목소리 읽음 \(read)번", "확인됨, 목소리 읽음 1번")
             check("표시 없이 넣은 말에 감독이 승인", bare.map { show(a.judged(question: $0.question, utterance: $0.utterance, ok: true)) } ?? "보내지 않음", "안내하며 그대로 둠(처음)")
             check("글 칸에 넣은 말에 감독이 승인", typed.map { show(a.judged(question: $0.question, utterance: $0.utterance, ok: true)) } ?? "보내지 않음", "승인함")
         }
@@ -363,8 +376,8 @@ if let path = value("--transcribe") {
                     let who = v.lastSpeaker()
                     let took = Date().timeIntervalSince(t) * 1000
                     let results = ([true, false, nil] as [Bool?]).map { "\(word($0)) → \(outcome(who, $0))" }.joined(separator: ", ")
-                    print(String(format: "%@ | %@ | %.2f초 | 넘겨받음 %@ | 목소리 %@ (%.2fms) | %@", state, name, Double(clip.count) / 16000, passed ? "예" : "아니오", "\(who)", took, results))
-                    if let want { check("\(state): \(name) 의 목소리", "\(who)", "\(want)") }
+                    print(String(format: "%@ | %@ | %.2f초 | 넘겨받음 %@ | 목소리 %@ (%.2fms) | %@", state, name, Double(clip.count) / 16000, passed ? "예" : "아니오", Approval.name(who), took, results))
+                    if let want { check("\(state): \(name) 의 목소리", Approval.name(who), Approval.name(want)) }
                     check("\(state): \(name) 은 확인된 목소리일 때만 승인", who != .known && outcome(who, true) == "승인함" ? "확인되지 않았는데 승인" : "맞음", "맞음")
                 }
                 var uid = 0
@@ -394,7 +407,7 @@ if let path = value("--transcribe") {
                 for r in rest { hear(voice, "일을 시킨 목소리", r.name, r.clip, want: r.want) }
                 _ = voice.accepts(base[1].1, text: "시험", working: false)
                 voice.clear()
-                check("일을 시킨 목소리: \(base[1].0) 을 넣은 뒤 목소리 없는 말이 들어옴", "\(voice.lastSpeaker())", "unsure")
+                check("일을 시킨 목소리: \(base[1].0) 을 넣은 뒤 목소리 없는 말이 들어옴", Approval.name(voice.lastSpeaker()), Approval.name(.unsure))
                 voice.taskEnded()
 
                 print("== 주인이 정해진 상태 (앞의 세 파일로 등록)")
@@ -404,7 +417,7 @@ if let path = value("--transcribe") {
                 for r in rest { hear(voice, "주인 정해짐", r.name, r.clip, want: r.want) }
                 _ = voice.accepts(base[0].1, text: "시험", working: false)
                 voice.clear()
-                check("주인 정해짐: \(base[0].0) 을 넣은 뒤 목소리 없는 말이 들어옴", "\(voice.lastSpeaker())", "unsure")
+                check("주인 정해짐: \(base[0].0) 을 넣은 뒤 목소리 없는 말이 들어옴", Approval.name(voice.lastSpeaker()), Approval.name(.unsure))
 
                 print("== 목소리 구분 모델이 없는 상태 (주인은 남아 있음)")
                 let cold = Voice()
