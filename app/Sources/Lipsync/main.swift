@@ -91,7 +91,8 @@ if let path = value("--transcribe") {
 } else if arguments.first == "--mix-check", arguments.count >= 3 {
     // 점검: 한 덩어리 안에서 목소리가 바뀌는 소리 파일을 마이크처럼 흘려 넣어, 조각과 조각별 판정, 두뇌로 넘어갈 글, 늘어난 시간을 적는다.
     // 인자: 상태(locked, boss, none, short), 기준 파일들, "--", 시험 파일들. 시험 파일 이름 끝에 "+"를 붙이면 그 말이 받아들여진 것으로 알린다.
-    // short 는 첫 파일을 쉬는 중의 말로, 나머지를 일하는 중의 말로 넣으며 모두 받아들여진 것으로 알린다. 이름 끝에 "@"를 붙이면 비서의 이름을 부른 말로 넣는다.
+    // "+" 뒤에 수를 붙이면 두뇌가 그 차례의 목소리를 지목한 것으로 알린다. 받아들임 없이 수만 알리려면 "-" 뒤에 수를 붙인다.
+    // short 는 첫 파일을 쉬는 중의 말로, 나머지를 일하는 중의 말로 넣으며 모두 받아들여진 것으로 알린다. 이름 끝에 "@"를 붙이면 비서의 이름을 부른 말로 넣는다("@+"처럼 받아들임 표시와 함께 쓸 수 있다).
     // none 과 short 의 기준 파일은 끝에 일을 시킨 목소리와의 거리를 찍는 데만 쓴다.
     Task { @MainActor in
         guard let guides = ProcessInfo.processInfo.environment["LIPSYNC_GUIDES"], !guides.isEmpty else {
@@ -146,10 +147,14 @@ if let path = value("--transcribe") {
             print("상태 \(state) (\(voice.summary.mode)), 조각 설정 \(ProcessInfo.processInfo.environment["LIPSYNC_VOICE_PIECES"] ?? "켬")")
             let ears = Ears()
             for name in tests {
-                let named = name.hasSuffix("@")
-                let heed = name.hasSuffix("+") || state == "short"
-                let path = name.hasSuffix("+") || named ? String(name.dropLast()) : name
-                print("\n== \(URL(filePath: path).lastPathComponent)\(heed ? " (받아들임 알림)" : "")\(named ? " (이름을 부른 말)" : "")")
+                // 끝의 표시: "@"(이름을 부른 말) 뒤에 "+", "+수", "-수"가 올 수 있다.
+                let tail = name.range(of: "@?(\\+[0-9]*|-[0-9]+)?$", options: .regularExpression).map { String(name[$0]) } ?? ""
+                let named = tail.hasPrefix("@")
+                let sign = named ? String(tail.dropFirst()) : tail
+                let heed = sign.hasPrefix("+") || state == "short"
+                let picked = Int(sign.dropFirst())
+                let path = String(name.dropLast(tail.count))
+                print("\n== \(URL(filePath: path).lastPathComponent)\(heed ? " (받아들임 알림)" : "")\(picked.map { " (지목 \($0))" } ?? "")\(named ? " (이름을 부른 말)" : "")")
                 ears.onUtterance = { heard, _ in
                     let text = named ? Prefs.callName + " " + heard : heard
                     let late = Date().timeIntervalSince(ears.lastVoice)
@@ -173,7 +178,7 @@ if let path = value("--transcribe") {
                     uid += 1
                     voice.mark(uid)
                     // 표시가 없는 말은 듣는 담당이 무시한 것으로 알린다.
-                    voice.verdict(uid, heeded: heed)
+                    voice.verdict(uid, heeded: heed, picked: picked)
                     if heed, state != "locked" { working = true }
                 }
                 try await ears.play(file: URL(filePath: path))

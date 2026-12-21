@@ -18,7 +18,8 @@ final class Brain {
         case undue(Int)
         case permitted(Bool)
         /// 들은 말 하나를 비서가 자기에게 한 말로 받아들였는지.
-        case heard(Int, heeded: Bool)
+        /// picked 는 목소리가 섞인 말에서 지시였다고 본 목소리의 차례. 없을 수 있다.
+        case heard(Int, heeded: Bool, picked: Int?)
         /// 듣는 담당이 가리지 못해 비서가 직접 읽고 있는 말.
         case weighing(Int)
         /// 이 계정으로 쓸 수 있는 모델들.
@@ -248,7 +249,7 @@ final class Brain {
                 .init(value: $0["value"] as? String ?? "", name: $0["name"] as? String ?? "", about: $0["about"] as? String ?? "", efforts: $0["efforts"] as? [String] ?? [])
             }))
         case "permitted": onEvent(.permitted(m["ok"] as? Bool ?? false))
-        case "heard": onEvent(.heard(m["uid"] as? Int ?? 0, heeded: m["heeded"] as? Bool ?? false))
+        case "heard": onEvent(.heard(m["uid"] as? Int ?? 0, heeded: m["heeded"] as? Bool ?? false, picked: m["voice"] as? Int))
         case "weighing": onEvent(.weighing(m["uid"] as? Int ?? 0))
         case "error": onEvent(.error(m["message"] as? String ?? "알 수 없는 오류", auth: m["auth"] as? Bool ?? false))
         case "call":

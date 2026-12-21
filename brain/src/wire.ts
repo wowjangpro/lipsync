@@ -38,7 +38,8 @@ export type ToApp =
   | { t: 'halted' }
   | { t: 'judged'; ok: boolean | null; text: string }
   /** 들은 말 하나를 비서가 자기에게 한 말로 받아들였는지. 앱이 주인 목소리를 익히는 데 쓴다. */
-  | { t: 'heard'; uid: number; heeded: boolean }
+  /** voice 는 목소리가 섞인 말을 받아들였을 때, 듣는 담당이 지시였다고 본 목소리의 차례(첫째가 1)다. 가리지 못했으면 없다. */
+  | { t: 'heard'; uid: number; heeded: boolean; voice?: number }
   /** 듣는 담당이 가리지 못해 비서가 직접 읽고 있는 말. 판정은 뒤에 heard 로 따로 온다. */
   | { t: 'weighing'; uid: number }
   | { t: 'todos'; items: { what: string; state: string; note: string }[] }

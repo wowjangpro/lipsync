@@ -612,7 +612,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .undue(let id):
             dues[id]?.cancel()
             dues[id] = nil
-        case .heard(let uid, let heeded):
+        case .heard(let uid, let heeded, let picked):
             probe?.log("들은 말 \(uid): " + (heeded ? "받아들임" : "무시함"))
             // 일하는 중에 들린 말은 비서에게 한 말로 가려졌을 때에만 알약에 잠깐 적는다.
             if let said = unjudged.removeValue(forKey: uid), heeded {
@@ -621,7 +621,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 // 비서가 읽는 중이라고 이미 적은 말이면 다시 띄우지 않는다.
                 if model.taken != said { model.taken = said }
             }
-            voice.verdict(uid, heeded: heeded)
+            voice.verdict(uid, heeded: heeded, picked: picked)
         case .weighing(let uid):
             // 듣는 담당이 걸러 내지 않아 비서가 읽고 있는 말이다. 비서가 표시 없이 따를 수도 있으니 들었다는 것은 알약에 잠깐 적는다. 하던 조작은 끊지 않는다.
             if let said = unjudged[uid] { probe?.log("들은 말 \(uid): 비서가 읽는 중"); model.taken = said }

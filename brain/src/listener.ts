@@ -29,7 +29,12 @@ export interface Heard {
   before?: { text: string; after: number }
   /** 들린 말 안에서 목소리가 바뀌었을 때, 어느 부분이 누구 목소리인지 앱이 적은 한 줄. */
   voices?: string
+  /** judge 가 채운다. 받아들인 말이 voices 에 적힌 몇째 목소리의 부분이었는지. 듣는 담당이 분명히 짚었을 때만 있다. */
+  voice?: number
 }
+
+/** 목소리 표기에 쓰이는 차례 말. 앱이 적는 말과 같아야 한다. */
+const ORDER = ['첫째', '둘째', '셋째', '넷째']
 
 /** 비서에게 한 말이면 true, 아니면 false, 가리지 못했으면 null. */
 export async function judge(h: Heard): Promise<boolean | null> {
@@ -44,6 +49,11 @@ export async function judge(h: Heard): Promise<boolean | null> {
   ].filter(Boolean).join('\n\n')
   const answer = await me.ask([{ type: 'text', text: body }], LIMIT_SEC)
   const verdict = answer.includes(HEED) ? true : answer.includes(IGNORE) ? false : null
-  console.error(`듣는 담당: ${verdict === null ? '가리지 못함' : verdict ? '받아들임' : '무시함'} (${((Date.now() - began) / 1000).toFixed(1)}초) "${h.text.slice(0, 40)}"${h.voices ? ' (목소리 표기 있음)' : ''}`)
+  // 받아들인 말에 차례 말이 꼭 하나 붙어 있고, 그 말이 표기에 실제로 적혀 있던 것일 때만 지목으로 읽는다.
+  if (h.voices && verdict && !answer.includes(IGNORE)) {
+    const named = ORDER.filter((w) => answer.includes(w))
+    if (named.length === 1 && h.voices.includes(`${named[0]} 목소리`)) h.voice = ORDER.indexOf(named[0]!) + 1
+  }
+  console.error(`듣는 담당: ${verdict === null ? '가리지 못함' : verdict ? '받아들임' : '무시함'} (${((Date.now() - began) / 1000).toFixed(1)}초) "${h.text.slice(0, 40)}"${h.voices ? ` (목소리 표기 있음${h.voice ? `, ${h.voice}번째 목소리를 지목` : ''})` : ''}`)
   return verdict
 }
