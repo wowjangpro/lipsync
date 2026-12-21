@@ -50,8 +50,14 @@ enum Prefs {
         get { (d.object(forKey: "hotKeyCode") as? Int ?? kVK_Space, d.object(forKey: "hotKeyMods") as? Int ?? (controlKey | optionKey)) }
         set { d.set(newValue.code, forKey: "hotKeyCode"); d.set(newValue.mods, forKey: "hotKeyMods") }
     }
-    static var hotKeyLabel: String {
-        let k = hotKey
+    /// 글로 시키는 칸을 여는 단축키.
+    static var typeKey: (code: Int, mods: Int) {
+        get { (d.object(forKey: "typeKeyCode") as? Int ?? kVK_Return, d.object(forKey: "typeKeyMods") as? Int ?? (controlKey | optionKey)) }
+        set { d.set(newValue.code, forKey: "typeKeyCode"); d.set(newValue.mods, forKey: "typeKeyMods") }
+    }
+    static var hotKeyLabel: String { label(hotKey) }
+    static var typeKeyLabel: String { label(typeKey) }
+    private static func label(_ k: (code: Int, mods: Int)) -> String {
         let mods = [(controlKey, "⌃"), (optionKey, "⌥"), (shiftKey, "⇧"), (cmdKey, "⌘")].filter { k.mods & $0.0 != 0 }.map(\.1).joined()
         let name = Hands.keyName(CGKeyCode(k.code)) ?? "글쇠 \(k.code)"
         return mods + (name.count == 1 ? name.uppercased() : name.prefix(1).uppercased() + name.dropFirst())
@@ -109,7 +115,11 @@ final class SettingsModel: ObservableObject {
     @Published var atLogin = false
     @Published var panelShown = true
     @Published var hotKey = Prefs.hotKeyLabel
+    @Published var typeKey = Prefs.typeKeyLabel
     @Published var recording = false
+    /// 지금 글로 시키는 칸의 단축키를 받는 중인지.
+    @Published var recordingType = false
+    @Published var keyNote = ""
     @Published var awaySec = Prefs.awaySec
     // 듣기와 말하기
     @Published var speaks = false
@@ -136,6 +146,7 @@ final class SettingsModel: ObservableObject {
     var onDeleteToken: () -> Void = {}
     var onPanel: (Bool) -> Void = { _ in }
     var onHotKey: () -> Bool = { true }
+    var onTypeKey: () -> Bool = { true }
     var onSpeaks: (Bool) -> Void = { _ in }
     var onFilter: (Bool) -> Void = { _ in }
     var onVoice: (String) -> Void = { _ in }
@@ -263,16 +274,32 @@ final class SettingsModel: ObservableObject {
     }
 
     /// 다음에 누르는 글쇠 조합을 단축키로 삼는다. Esc 는 그만둔다.
-    func recordHotKey() {
+    func recordHotKey(typing: Bool = false) {
         guard monitor == nil else { return }
-        recording = true
+        recording = !typing
+        recordingType = typing
+        keyNote = ""
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
             MainActor.assumeIsolated {
                 guard let self else { return }
                 let f = e.modifierFlags
                 let mods = (f.contains(.control) ? controlKey : 0) | (f.contains(.option) ? optionKey : 0) | (f.contains(.shift) ? shiftKey : 0) | (f.contains(.command) ? cmdKey : 0)
                 // 글자만으로는 단축키가 되지 않는다. 조합 글쇠가 하나는 있어야 한다.
-                if e.keyCode != UInt16(kVK_Escape), mods & (controlKey | optionKey | cmdKey) != 0 {
+                if e.keyCode != UInt16(kVK_Escape), mods & (controlKey | optionKey | cmdKey) != 0, typing {
+                    let before = Prefs.typeKey
+                    let other = Prefs.hotKey
+                    if other.code == Int(e.keyCode), other.mods == mods {
+                        self.keyNote = "그 단축키는 듣기 켜고 끄기에 쓰고 있습니다."
+                    } else {
+                        Prefs.typeKey = (Int(e.keyCode), mods)
+                        if !self.onTypeKey() {
+                            Prefs.typeKey = before
+                            _ = self.onTypeKey()
+                            self.keyNote = "그 단축키는 다른 앱이 쓰고 있습니다."
+                        }
+                    }
+                    self.typeKey = Prefs.typeKeyLabel
+                } else if e.keyCode != UInt16(kVK_Escape), mods & (controlKey | optionKey | cmdKey) != 0 {
                     let before = Prefs.hotKey
                     Prefs.hotKey = (Int(e.keyCode), mods)
                     if !self.onHotKey() {
@@ -283,6 +310,7 @@ final class SettingsModel: ObservableObject {
                     self.hotKey = Prefs.hotKeyLabel
                 } else if e.keyCode != UInt16(kVK_Escape) { return }
                 self.recording = false
+                self.recordingType = false
                 if let m = self.monitor { NSEvent.removeMonitor(m) }
                 self.monitor = nil
             }
@@ -415,6 +443,10 @@ struct SettingsView: View {
                 LabeledContent("듣기 켜고 끄기") {
                     Button(model.recording ? "누를 조합을 입력하세요 (Esc 취소)" : model.hotKey) { model.recordHotKey() }
                 }
+                LabeledContent("글로 시키는 칸 열기") {
+                    Button(model.recordingType ? "누를 조합을 입력하세요 (Esc 취소)" : model.typeKey) { model.recordHotKey(typing: true) }
+                }
+                if !model.keyNote.isEmpty { hint(model.keyNote) }
                 LabeledContent("내가 쓰다가 손을 떼면") {
                     Stepper("\(Int(model.awaySec))초 뒤에 이어서 일하기", value: Binding(get: { model.awaySec }, set: { model.awaySec = $0; Prefs.awaySec = $0 }), in: 10...300, step: 10)
                 }
