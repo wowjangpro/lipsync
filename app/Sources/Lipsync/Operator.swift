@@ -1256,6 +1256,13 @@ final class Operator {
 
     // MARK: - 한 단계
 
+    /// 방금 누른 자리와 때. 잇달아 한 번씩 눌러 두 번 누르기를 만드는 것을 알아본다.
+    private var lastClick: (p: CGPoint, at: Date)?
+    /// Finder 에서 골라 둔 항목의 이름. 다른 프로그램이면 읽지 않는다.
+    private func finderSelection(_ bundle: String) async -> [String] {
+        bundle.lowercased() == "com.apple.finder" ? await elements.selectionNames() : []
+    }
+
     private func run(_ s: [String: Any]) async throws -> String {
         if ["click", "point", "menu", "type", "key", "scroll", "drag"].contains(s["action"] as? String ?? ""), frontWindow()?.hidden == true {
             throw Failure("앞 창은 사용자가 보지 말라고 가려 둔 창이다. 조작하지 않는다. 일할 창을 먼저 앞으로 가져온다.")
@@ -1279,7 +1286,12 @@ final class Operator {
             let under = await elements.hit(p)
             let names = (under?.names ?? []) + writtenNear(s) + [label, s["name"] as? String ?? ""].filter { !$0.isEmpty }
             try refuse(Guard.forbidden(click: names, bundle: bundle(of: under?.pid) ?? front?.bundleIdentifier ?? ""))
-            try await noCode(Guard.code(click: names, areas: await elements.areas(at: p), bundle: bundle(of: under?.pid) ?? front?.bundleIdentifier ?? "", count: Int(number(s["count"]) ?? 1)))
+            // 같은 자리를 잇달아 한 번씩 누르는 것은 두 번 누르기와 같다.
+            let again = lastClick.map { hypot($0.p.x - p.x, $0.p.y - p.y) < 8 && Date().timeIntervalSince($0.at) < 1.5 } ?? false
+            let target = bundle(of: under?.pid) ?? front?.bundleIdentifier ?? ""
+            try await noCode(Guard.code(click: names, areas: await elements.areas(at: p), bundle: target, count: max(Int(number(s["count"]) ?? 1), again ? 2 : 1),
+                                        selection: await finderSelection(target)))
+            if !right { lastClick = (p, Date()) }
             if let risk = declared ?? (right ? nil : Guard.click(names: names, bundle: front?.bundleIdentifier ?? "")) {
                 try await confirm(risk, said: declared != nil)
                 // 승인을 기다리는 사이 화면이 바뀌었을 수 있다.
@@ -1302,7 +1314,8 @@ final class Operator {
             let item = try await elements.menuItem(pid: app.processIdentifier, path: path)
             guard item.enabled else { throw Failure("'\(item.path)' 메뉴는 지금 쓸 수 없습니다.") }
             try refuse(Guard.forbidden(click: [item.path.components(separatedBy: " > ").last ?? ""], bundle: app.bundleIdentifier ?? ""))
-            try await noCode(Guard.code(click: [item.path.components(separatedBy: " > ").last ?? ""], areas: [], bundle: app.bundleIdentifier ?? ""))
+            try await noCode(Guard.code(click: [item.path.components(separatedBy: " > ").last ?? ""], areas: [], bundle: app.bundleIdentifier ?? "",
+                                        selection: await finderSelection(app.bundleIdentifier ?? "")))
             if let risk = declared ?? Guard.click(names: [item.path.components(separatedBy: " > ").last ?? ""], bundle: app.bundleIdentifier ?? "") {
                 try await confirm(risk, said: declared != nil)
             }
@@ -1323,7 +1336,8 @@ final class Operator {
         case "key":
             let combo = Hands.parse(s["keys"] as? String ?? "")
             try refuse(Guard.forbidden(key: Set(combo), bundle: front?.bundleIdentifier ?? ""))
-            try await noCode(Guard.code(key: Set(combo), areas: await elements.focusAreas(), bundle: front?.bundleIdentifier ?? ""))
+            try await noCode(Guard.code(key: Set(combo), areas: await elements.focusAreas(), bundle: front?.bundleIdentifier ?? "",
+                                        selection: await finderSelection(front?.bundleIdentifier ?? "")))
             if let risk = declared ?? Guard.key(Set(combo), bundle: front?.bundleIdentifier ?? "") { try await confirm(risk, said: declared != nil) }
             if !dryRun { try await ready(); try await hands.press(combo) }
             return "key \(combo.joined(separator: "+"))"
