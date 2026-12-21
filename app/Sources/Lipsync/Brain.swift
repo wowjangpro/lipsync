@@ -5,7 +5,8 @@ import Foundation
 final class Brain {
     enum Event {
         case ready, busy, idle, exited, halted
-        case judged(Bool?, String)
+        /// 승인 대답인지 물은 말의 판정. question 과 utterance 는 물을 때 실어 보낸 번호가 그대로 돌아온 것이다.
+        case judged(Bool?, String, question: Int?, utterance: Int?)
         case say(String)
         case todos([(what: String, state: String, note: String)])
         case proceed(String, after: Double)
@@ -201,8 +202,12 @@ final class Brain {
         m["place"] = place
         send(m)
     }
-    /// 승인을 기다리는 중에 들린 말이 승인인지 감독에게 묻는다.
-    func judge(_ text: String, what: String) { send(["t": "judge", "text": text, "what": what]) }
+    /// 승인을 기다리는 중에 들린 말이 승인인지 감독에게 묻는다. 어느 물음의 어느 말인지 번호를 실어 보내고, 판정에 그대로 돌려받는다.
+    func judge(_ text: String, what: String, question: Int, utterance: Int, before: String? = nil, rest: TimeInterval? = nil) {
+        var m: [String: Any] = ["t": "judge", "text": text, "what": what, "qid": question, "uid": utterance]
+        if let before, let rest { m["follow"] = ["before": before, "after": rest] }
+        send(m)
+    }
     /// 일정으로 걸린 일을 시작했다고 알린다. 두뇌가 다음 때로 넘긴다.
     func began(_ id: Int) { send(["t": "began", "id": id]) }
     /// 하려는 동작이 일정을 걸 때 미리 허락한 범위 안인지 감독에게 묻는다.
@@ -233,7 +238,7 @@ final class Brain {
         case "busy": onEvent(.busy)
         case "idle": onEvent(.idle)
         case "halted": onEvent(.halted)
-        case "judged": onEvent(.judged(m["ok"] as? Bool, m["text"] as? String ?? ""))
+        case "judged": onEvent(.judged(m["ok"] as? Bool, m["text"] as? String ?? "", question: m["qid"] as? Int, utterance: m["uid"] as? Int))
         case "say": onEvent(.say(m["text"] as? String ?? ""))
         case "todos":
             onEvent(.todos((m["items"] as? [[String: Any]] ?? []).map { ($0["what"] as? String ?? "", $0["state"] as? String ?? "", $0["note"] as? String ?? "") }))

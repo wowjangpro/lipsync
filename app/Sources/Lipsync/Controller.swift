@@ -55,6 +55,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var chain: Task<Void, Never>?
     private var taskId = 0
     private var answer: CheckedContinuation<Bool, Never>?
+    /// 승인을 기다리는 중에 들린 말의 살림. 어느 물음의 어느 말이 어떤 목소리였는지와, 판정이 오면 할 일을 정한다.
+    private var approval = Approval()
+    /// 점검 실행: 승인을 기다리는 중에 넣으려고 걸어 둔 대답들.
+    private var probeAnswers: [Task<Void, Never>] = []
     private var lastEsc = Date.distantPast
     private var lastError = ""
     private var replyWatch: AnyCancellable?
@@ -364,7 +368,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         model.onResume = { [weak self] in self?.utterance("계속해", spoken: false) }
         model.onAnswer = { [weak self] ok in self?.reply(ok) }
         model.onToggle = { [weak self] in self?.toggleListening() }
-        model.onSubmit = { [weak self] t in self?.utterance(t) }
+        model.onSubmit = { [weak self] t in self?.utterance(t, typed: true) }
         model.onTyping = { [weak self] on in self?.panel.typing(on) }
         NotificationCenter.default.addObserver(forName: NSWindow.didResizeNotification, object: panel, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.panel.place() }
@@ -454,7 +458,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     /// 들은 말은 모두 Claude 에게 넘긴다. 앱은 뜻을 가리지 않는다.
-    func utterance(_ text: String, spoken: Bool = false, rest: TimeInterval? = nil, voices: String? = nil) {
+    /// typed: 사용자가 글 칸에 직접 넣은 말이다. 글 칸에서 온 말만 켠다.
+    func utterance(_ text: String, spoken: Bool = false, rest: TimeInterval? = nil, voices: String? = nil, typed: Bool = false) {
         defer { op.release() }
         if !spoken { voice.clear() }
         // 이어지는 말인지는 쉰 시간으로 자르지 않고 Claude 가 정한다. 여기서는 사실만 넘긴다.
@@ -469,10 +474,14 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         model.heard = text
         haltTimer?.cancel()
         if !halted, Phrases.isStop(text), busy || keeping || answer != nil || counting != nil { halt() }
-        // 승인을 기다리는 중에 들린 말은 대답인지 감독이 판단한다.
+        // 승인을 기다리는 중에 들린 말은 대답인지 감독이 판단한다. 누구 목소리였는지는 앱이 쥐고 있다가 판정이 돌아오면 쓴다.
         if !halted, let what = model.question, answer != nil {
-            probe?.log("승인 대답인지 감독에게 물음")
-            return brain.judge(text, what: what)
+            guard let ticket = approval.heard(typed: typed, spoken: spoken, last: { voice.lastSpeaker() }) else {
+                probe?.log("기준과 다른 목소리라 승인 대답으로 보내지 않음")
+                return
+            }
+            probe?.log("승인 대답인지 감독에게 물음 (물음 \(ticket.question), 말 \(ticket.utterance), 목소리 \(ticket.voice))")
+            return brain.judge(text, what: what, question: ticket.question, utterance: ticket.utterance, before: before, rest: rest)
         }
         let stopped = halted
         halted = false
@@ -591,17 +600,28 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     try? await Task.sleep(for: .seconds(at))
                     self?.probe?.log("도중에 넣는 말: \(pair[1])")
                     // "(말)"로 시작하면 마이크로 들은 말처럼 넣는다. 듣는 담당과 판정을 거친다.
-                    if pair[1].hasPrefix("(말)") { self?.utterance(String(pair[1].dropFirst(3)), spoken: true) } else { self?.utterance(pair[1]) }
+                    // 소리 없이 넣는 말이다. 앞서 들은 소리의 목소리가 이 말에 붙지 않게 비운다.
+                    if pair[1].hasPrefix("(말)") { self?.voice.clear(); self?.utterance(String(pair[1].dropFirst(3)), spoken: true) } else { self?.utterance(pair[1]) }
                 }
             }
         case .busy: setBusy(true, clearsReply: !appAsked)
         case .halted: stopping = false
-        case .judged(let ok, let text):
+        case .judged(let ok, let text, let question, let said):
             probe?.log("감독의 승인 판단: \(ok.map { $0 ? "승인" : "거절" } ?? "모름")")
-            guard answer != nil, let ok else { return }
-            reply(ok)
-            // 거절하며 한 말에는 고칠 내용이 들어 있을 수 있다.
-            if !ok { askClaude(text) }
+            switch approval.judged(question: question, utterance: said, ok: ok) {
+            case .drop: probe?.log("지난 물음의 판정이라 버림")
+            case .leave: break
+            case .approve: reply(true)
+            case .reject:
+                reply(false)
+                // 거절하며 한 말에는 고칠 내용이 들어 있을 수 있다.
+                askClaude(text)
+            case .guide(let first):
+                // 감독은 승인으로 보았지만 누구 목소리인지 확인하지 못했다. 물음은 그대로 두고 단추로 승인해 달라고 알린다.
+                probe?.log("목소리를 확인하지 못해 말로는 승인하지 않고 단추로 승인해 달라고 알림")
+                model.questionNote = Approval.guide
+                if first, speaks, probe == nil { speaker.say(Approval.guide) }
+            }
         case .schedule(let next, let count):
             nextDue = next.map { Date(timeIntervalSince1970: $0) }
             probe?.log("걸린 일정 \(count)개" + (nextDue.map { String(format: ", 다음은 %.0f초 뒤", $0.timeIntervalSinceNow) } ?? ""))
@@ -867,17 +887,46 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             probe?.log("미리 허락한 범위인지 감독에게 물음: \(what) -> \(ok ? "범위 안" : "범위 밖")")
             if ok { return true }
         }
+        var scripted: [(at: Double, said: String)] = []
         if let probe {
             // 점검 실행: 승인하되, 환경 변수에 적은 낱말이 든 요청은 거절한다.
             let denied = ProcessInfo.processInfo.environment["LIPSYNC_PROBE_DENY"].map { what.range(of: $0, options: .regularExpression) != nil } ?? false
-            let ok = probe.approve && !denied
-            probe.log("승인 요청(\(asked ? "승인을 앞세움: 사용자가 시킨 일" : "취소를 앞세움")): \(what) -> \(ok ? "승인" : "거절")")
-            return ok
+            // 점검: 승인을 기다리는 중에 넣을 대답을 적어 두었으면, 바로 정하지 않고 실제처럼 물음을 띄운 채 기다린다. "초|말;초|말" 꼴이고 초는 물음이 뜬 때부터 센다.
+            if !denied {
+                scripted = (ProcessInfo.processInfo.environment["LIPSYNC_PROBE_ANSWER"] ?? "").split(separator: ";").compactMap { part in
+                    let pair = part.split(separator: "|", maxSplits: 1).map(String.init)
+                    return pair.count == 2 ? Double(pair[0]).map { ($0, pair[1]) } : nil
+                }
+            }
+            if scripted.isEmpty {
+                let ok = probe.approve && !denied
+                probe.log("승인 요청(\(asked ? "승인을 앞세움: 사용자가 시킨 일" : "취소를 앞세움")): \(what) -> \(ok ? "승인" : "거절")")
+                return ok
+            }
+            probe.log("승인 요청(\(asked ? "승인을 앞세움: 사용자가 시킨 일" : "취소를 앞세움")): \(what) -> 물음을 띄우고 대답을 기다림")
         }
         reply(false)
+        approval.opened()
         model.favorsApprove = asked
         model.question = what
-        if speaks { speaker.say("\(what), 실행할까요?") }
+        // 점검 실행에서는 물음을 소리로 읽지 않는다.
+        if speaks, probe == nil { speaker.say("\(what), 실행할까요?") }
+        probeAnswers = scripted.map { item in
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(item.at))
+                guard let self, !Task.isCancelled else { return }
+                self.probe?.log("승인을 기다리는 중에 넣는 대답: \(item.said.hasSuffix(".wav") ? URL(filePath: item.said).lastPathComponent : item.said)")
+                guard item.said.hasSuffix(".wav") else {
+                    // 글로 적은 대답은 마이크로 들은 말처럼 넣는다. 소리가 없으니 앞서 들은 소리의 목소리가 붙지 않게 비운다.
+                    self.voice.clear()
+                    return self.utterance(item.said, spoken: true)
+                }
+                // 소리 파일은 마이크처럼 들려주어 목소리 구별과 받아쓰기를 실제로 거치게 한다. 들려주는 도중에 물음이 닫혀도 끝까지 흘려 넣는다.
+                await Task {
+                    do { try await self.ears.play(file: URL(filePath: item.said)) } catch { self.probe?.log("소리 재생 실패: \(error.localizedDescription)") }
+                }.value
+            }
+        }
         let timeout = Task {
             try? await Task.sleep(for: .seconds(45))
             if !Task.isCancelled { reply(false) }
@@ -888,6 +937,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func reply(_ ok: Bool) {
         model.question = nil
+        model.questionNote = nil
+        approval.closed()
+        probeAnswers.forEach { $0.cancel() }
+        probeAnswers = []
         answer?.resume(returning: ok)
         answer = nil
     }

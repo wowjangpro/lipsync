@@ -16,7 +16,8 @@ export type FromApp =
    * voices 는 그 말 한 덩어리 안에서 목소리가 바뀌었을 때만 온다. 어느 부분이 누구 목소리로 들렸는지 앱이 소리로 재어 적은 한 줄이다.
    */
   | { t: 'user'; text: string; screen: Screen; fromApp?: boolean; follow?: Follow; halted?: boolean; uid?: number; spoken?: boolean; voices?: string }
-  | { t: 'judge'; text: string; what: string }
+  /** 승인을 기다리는 중에 들린 말. qid 는 물음 번호, uid 는 말 번호이고 판정에 그대로 돌려준다. follow 는 듣는 담당에게만 준다. */
+  | { t: 'judge'; text: string; what: string; qid?: number; uid?: number; follow?: Follow }
   | { t: 'result'; id: number; text: string; image?: string; film?: string; error?: boolean; place?: Place }
   | { t: 'forget' }
   | { t: 'watched'; id: number; ok: boolean }
@@ -36,7 +37,7 @@ export type ToApp =
   | { t: 'busy' }
   | { t: 'idle' }
   | { t: 'halted' }
-  | { t: 'judged'; ok: boolean | null; text: string }
+  | { t: 'judged'; ok: boolean | null; text: string; qid?: number; uid?: number }
   /** 들은 말 하나를 비서가 자기에게 한 말로 받아들였는지. 앱이 주인 목소리를 익히는 데 쓴다. */
   /** voice 는 목소리가 섞인 말을 받아들였을 때, 듣는 담당이 지시였다고 본 목소리의 차례(첫째가 1)다. 가리지 못했으면 없다. */
   | { t: 'heard'; uid: number; heeded: boolean; voice?: number }
