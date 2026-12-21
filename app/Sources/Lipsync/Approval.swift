@@ -20,6 +20,39 @@ struct Approval {
         case leave
         /// 목소리를 확인하지 못해 승인하지 않고 물음을 그대로 둔다. 단추로 승인해 달라고 알린다. first: 이 물음에서 처음 알리는 것인지.
         case guide(first: Bool)
+
+        // 아래 값들이 이 할 일의 전부다. 받는 쪽은 갈래를 나누지 않고 값대로 하기만 한다.
+        /// 물음에 이렇게 답하고 닫는다. nil 이면 물음을 그대로 둔다.
+        var answer: Bool? {
+            switch self {
+            case .approve: true
+            case .reject: false
+            case .drop, .leave, .guide: nil
+            }
+        }
+        /// 그 말을 비서에게도 넘긴다. 거절하며 한 말에는 고칠 내용이 들어 있을 수 있다.
+        var handsOver: Bool { self == .reject }
+        /// 물음 아래에 보일 안내.
+        var note: String? { if case .guide = self { Approval.guide } else { nil } }
+        /// 안내를 소리로도 읽는다. 물음마다 한 번만이다.
+        var speaksNote: Bool { self == .guide(first: true) }
+        /// 점검 기록에 남길 줄.
+        var log: String? {
+            switch self {
+            case .drop: "지난 물음의 판정이라 버림"
+            case .guide: "목소리를 확인하지 못해 말로는 승인하지 않고 단추로 승인해 달라고 알림"
+            case .approve, .reject, .leave: nil
+            }
+        }
+    }
+
+    /// 기록에 적는 목소리 갈래의 이름.
+    static func name(_ voice: Voice.Speaker) -> String {
+        switch voice {
+        case .known: "확인됨"
+        case .other: "다른 목소리"
+        case .unsure: "가릴 수 없음"
+        }
     }
 
     /// 말로 승인이 안 됐을 때 보이는 글.

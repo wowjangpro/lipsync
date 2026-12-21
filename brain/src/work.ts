@@ -1,6 +1,7 @@
 import * as outgoing from './outgoing.ts'
 import type { HookCallbackMatcher } from '@anthropic-ai/claude-agent-sdk'
 import * as advisor from './advisor.ts'
+import { verdictOf } from './approve.ts'
 import * as notes from './notes.ts'
 import * as planner from './planner.ts'
 import * as todos from './todos.ts'
@@ -202,9 +203,7 @@ export function approval(what: string, heard: string): { verdict: Promise<boolea
   const asked = advisor.askOnce([{ type: 'text', text: `[승인]\n앱이 사용자에게 이 동작을 해도 되는지 물었다: ${what}\n그 뒤 마이크로 들린 말: ${heard}\n\n${facts()}` }], 30)
   const verdict = asked.answer.then((text) => {
     console.error(`감독의 승인 판단: ${text.slice(0, 200) || '(없음)'}`)
-    if (/^\s*승인/.test(text)) return true
-    if (/^\s*거절/.test(text)) return false
-    return null
+    return verdictOf(text)
   })
   return { verdict, drop: asked.drop }
 }
