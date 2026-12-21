@@ -74,7 +74,9 @@ enum Guard {
 
     /// 개발자 도구를 여는 메뉴와 단추의 이름. 본문 속 글과 섞이지 않게 이름 전체가 맞을 때만 본다.
     private static let tools = rx(#"^(개발자 도구|개발자 도구 표시|Developer Tools|Toggle Developer Tools|JavaScript 콘솔|JavaScript Console|JavaScript 콘솔 보기|Show JavaScript Console"#
-        + #"|요소 검사|Inspect Elements?|웹 속성 보기|Show Web Inspector|웹 개발자 도구|Web Developer Tools|브라우저 콘솔|Browser Console|스니펫|Snippets)(…|\.\.\.)?$"#)
+        + #"|웹 속성 보기|Show Web Inspector|웹 개발자 도구|Web Developer Tools)(…|\.\.\.)?$"#)
+    /// 브라우저 안에서만 개발자 도구를 뜻하는 이름. 다른 프로그램과 웹 페이지에서는 흔한 단추 이름이다.
+    private static let browserTools = rx(#"^(검사|Inspect|요소 검사|요소 점검|Inspect Elements?|브라우저 콘솔|Browser Console)(…|\.\.\.)?$"#)
     /// 개발자 도구가 그리는 웹 영역의 주소. 페이지 제목은 누구나 지을 수 있어 보지 않는다.
     private static let toolURL = rx(#"^url:(devtools|chrome-devtools|inspector):|^url:about:devtools"#)
     /// 사파리의 웹 속성은 따로 뜨는 창이고 주소가 없어 창 제목으로 본다.
@@ -94,26 +96,43 @@ enum Guard {
     static func code(click names: [String], areas: [String], bundle: String, count: Int = 1, selection: [String] = []) -> String? {
         if let why = codeApp(bundle) ?? inTools(areas, bundle) { return why }
         if let n = names.first(where: { $0.count <= 40 && hit(tools, $0) }) { return "개발자 도구를 여는 '\(n)'" }
-        // 브라우저의 오른쪽 클릭 메뉴에 있는 이름. 다른 프로그램에서는 흔한 단추 이름이다.
-        if isBrowser(bundle), let n = names.first(where: { ["검사", "Inspect"].contains($0) }) { return "개발자 도구를 여는 '\(n)'" }
+        if isBrowser(bundle), let n = names.first(where: { $0.count <= 40 && hit(browserTools, $0) }) { return "개발자 도구를 여는 '\(n)'" }
         guard bundle.lowercased() == "com.apple.finder" else { return nil }
         if count >= 2, let n = script(names) { return "스크립트 파일 '\(n)' 실행" }
         if names.contains(where: { hit(opens, $0) }), let n = script(selection) { return "스크립트 파일 '\(n)' 실행" }
         return nil
     }
 
-    static func code(key combo: Set<String>, areas: [String], bundle: String, selection: [String] = []) -> String? {
+    /// blind: 골라 둔 항목을 읽을 수 없는 자리(빠른 규칙)라 Finder 의 여는 단축키를 통째로 막는다.
+    static func code(key combo: Set<String>, areas: [String], bundle: String, selection: [String] = [], blind: Bool = false) -> String? {
         if let why = codeApp(bundle) ?? inTools(areas, bundle) { return why }
         let b = bundle.lowercased()
-        if b == "com.apple.finder", combo.contains("cmd"), !combo.isDisjoint(with: ["o", "down"]), let n = script(selection) { return "스크립트 파일 '\(n)' 실행" }
-        if toolKeys.contains(where: { $0.prefixes.contains(where: b.hasPrefix) && $0.combos.contains(combo) }) { return "개발자 도구를 여는 단축키" }
+        // fn 은 글쇠의 뜻을 바꾸지 않는다. 글자 글쇠가 여럿이면 어느 것이 눌릴지 몰라 하나씩 다 본다.
+        let mods = combo.intersection(["cmd", "alt", "ctrl", "shift"])
+        let keys = combo.subtracting(mods).subtracting(["fn"])
+        if b == "com.apple.finder", mods.contains("cmd"), !keys.isDisjoint(with: ["o", "down"]) {
+            if let n = script(selection) { return "스크립트 파일 '\(n)' 실행" }
+            if blind { return "Finder 에서 고른 항목을 여는 단축키" }
+        }
+        let table = toolKeys.filter { $0.prefixes.contains(where: b.hasPrefix) }.flatMap(\.combos)
+        if keys.contains(where: { table.contains(mods.union([$0])) }) { return "개발자 도구를 여는 단축키" }
         return nil
     }
 
-    static func code(text: String, areas: [String], bundle: String) -> String? {
+    /// 끌어다 놓기: 코드를 돌리는 프로그램 위에 놓거나, 스크립트 파일을 Finder 밖으로 끌어 놓는 것.
+    static func code(drag names: [String], from: String, to: String) -> String? {
+        if let why = codeApp(to) ?? codeApp(from) { return why }
+        if from.lowercased() == "com.apple.finder", to.lowercased() != "com.apple.finder", let n = script(names) { return "스크립트 파일 '\(n)' 을 다른 프로그램에 끌어다 놓는 일" }
+        return nil
+    }
+
+    /// already: 글을 넣을 칸에 이미 들어 있는 글. 나눠 넣어 이어 붙이는 것을 알아본다.
+    static func code(text: String, areas: [String], bundle: String, already: String = "") -> String? {
         if let why = codeApp(bundle) ?? inTools(areas, bundle) { return why }
-        let t = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if t.hasPrefix("javascript:") || t.hasPrefix("data:text/html") { return "주소 칸에 코드를 넣어 실행하는 일" }
+        guard isBrowser(bundle) else { return nil }
+        for t in [text, already + text].map({ $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }) {
+            if t.hasPrefix("javascript:") || t.hasPrefix("data:text/html") { return "주소 칸에 코드를 넣어 실행하는 일" }
+        }
         return nil
     }
 

@@ -782,6 +782,7 @@ final class Operator {
             rule.hold = min(max(Double(number(raw["hold_ms"]) ?? 0), 0), 5000) / 1000
             rule.window = min(max(Double(number(raw["within_ms"]) ?? 0), 0), 5000) / 1000
             if let keys = raw["key"] as? String, !keys.isEmpty {
+                try allowKeys(keys)
                 (rule.key, rule.flags) = try Hands.keyCode(Hands.parse(keys))
                 keyNames.append(keys)
             } else if let c = raw["click"] as? [String: Any], let x = number(c["x"]), let y = number(c["y"]) {
@@ -827,7 +828,7 @@ final class Operator {
                 rule.window = ((s["within_ms"] as? NSNumber)?.doubleValue ?? 0) / 1000
                 let keys = s["key"] as? String ?? ""
                 let c = nums(s["click"])
-                if !keys.isEmpty { (rule.key, rule.flags) = try Hands.keyCode(Hands.parse(keys)) }
+                if !keys.isEmpty { try allowKeys(keys); (rule.key, rule.flags) = try Hands.keyCode(Hands.parse(keys)) }
                 else if c.count == 2 { rule.click = CGPoint(x: o.x + v.minX + c[0] * v.width, y: o.y + v.minY + c[1] * v.height) }
                 else { rule.aim = s["click_found"] as? Bool == true }
                 rules.append(rule)
@@ -907,7 +908,7 @@ final class Operator {
         reflexFacts = (front?.processIdentifier, voiceCount, started)
         let mine = frontWindow()?.id
         let voice = voiceCount
-        if let keys = args["start_key"] as? String, !keys.isEmpty { try await hands.press(Hands.parse(keys)) }
+        if let keys = args["start_key"] as? String, !keys.isEmpty { try allowKeys(keys); try await hands.press(Hands.parse(keys)) }
         onStep(rules.isEmpty && loaded == nil ? "지켜보는 중" : "빠르게 지켜보며 누르는 중")
         reflexWatch?.cancel()
         reflexWatch = nil
@@ -1262,6 +1263,21 @@ final class Operator {
     private func finderSelection(_ bundle: String) async -> [String] {
         bundle.lowercased() == "com.apple.finder" ? await elements.selectionNames() : []
     }
+    /// 브라우저에서 그 자리가 어떤 곳인지 읽지 못하면 개발자 도구가 아니라고 여기지 않고 멈춘다.
+    private func known(_ read: () async -> [String], bundle: String) async throws -> [String] {
+        var areas = await read()
+        guard Prefs.noCode, areas.isEmpty, Guard.isBrowser(bundle) else { return areas }
+        try await Task.sleep(for: .milliseconds(200))
+        areas = await read()
+        if areas.isEmpty { throw Failure("이 자리가 어떤 곳인지 읽지 못했다. 조작하지 않았다. 잠시 뒤 화면을 다시 보고 시도한다.") }
+        return areas
+    }
+    /// 빠른 규칙이 누를 글쇠도 조작과 같은 규칙으로 막는다.
+    private func allowKeys(_ keys: String) throws {
+        let combo = Set(Hands.parse(keys)), bundle = front?.bundleIdentifier ?? ""
+        if let why = Guard.forbidden(key: combo, bundle: bundle) { throw Failure("차단됨: \(why)." + Guard.refusal) }
+        if Prefs.noCode, let why = Guard.code(key: combo, areas: [], bundle: bundle, blind: true) { throw Failure("차단됨: \(why)." + Guard.noCode) }
+    }
 
     private func run(_ s: [String: Any]) async throws -> String {
         if ["click", "point", "menu", "type", "key", "scroll", "drag"].contains(s["action"] as? String ?? ""), frontWindow()?.hidden == true {
@@ -1289,7 +1305,8 @@ final class Operator {
             // 같은 자리를 잇달아 한 번씩 누르는 것은 두 번 누르기와 같다.
             let again = lastClick.map { hypot($0.p.x - p.x, $0.p.y - p.y) < 8 && Date().timeIntervalSince($0.at) < 1.5 } ?? false
             let target = bundle(of: under?.pid) ?? front?.bundleIdentifier ?? ""
-            try await noCode(Guard.code(click: names, areas: await elements.areas(at: p), bundle: target, count: max(Int(number(s["count"]) ?? 1), again ? 2 : 1),
+            let around = try await known({ await elements.areas(at: p) }, bundle: target)
+            try await noCode(Guard.code(click: names, areas: around, bundle: target, count: max(Int(number(s["count"]) ?? 1), again ? 2 : 1),
                                         selection: await finderSelection(target)))
             if !right { lastClick = (p, Date()) }
             if let risk = declared ?? (right ? nil : Guard.click(names: names, bundle: front?.bundleIdentifier ?? "")) {
@@ -1326,7 +1343,8 @@ final class Operator {
             let bundle = front?.bundleIdentifier ?? ""
             if await elements.focusIsSecure() { throw Failure("비밀번호 입력란입니다. 사용자가 직접 입력해야 합니다.") }
             try refuse(Guard.forbidden(text: text, bundle: bundle))
-            try await noCode(Guard.code(text: text, areas: await elements.focusAreas(), bundle: bundle))
+            let around = try await known({ await elements.focusAreas() }, bundle: bundle)
+            try await noCode(Guard.code(text: text, areas: around, bundle: bundle, already: await elements.focusValue()))
             if let risk = declared ?? Guard.text(text, bundle: bundle) { try await confirm(risk, said: declared != nil) }
             if !dryRun {
                 try await ready()
@@ -1336,7 +1354,8 @@ final class Operator {
         case "key":
             let combo = Hands.parse(s["keys"] as? String ?? "")
             try refuse(Guard.forbidden(key: Set(combo), bundle: front?.bundleIdentifier ?? ""))
-            try await noCode(Guard.code(key: Set(combo), areas: await elements.focusAreas(), bundle: front?.bundleIdentifier ?? "",
+            let around = try await known({ await elements.focusAreas() }, bundle: front?.bundleIdentifier ?? "")
+            try await noCode(Guard.code(key: Set(combo), areas: around, bundle: front?.bundleIdentifier ?? "",
                                         selection: await finderSelection(front?.bundleIdentifier ?? "")))
             if let risk = declared ?? Guard.key(Set(combo), bundle: front?.bundleIdentifier ?? "") { try await confirm(risk, said: declared != nil) }
             if !dryRun { try await ready(); try await hands.press(combo) }
@@ -1360,6 +1379,8 @@ final class Operator {
             let a = try await locate(s, strict: false).point
             guard let x = number(s["to_x"]), let y = number(s["to_y"]) else { throw Failure("drag 에 to_x, to_y 가 없습니다.") }
             let b = try screenPoint(x, y)
+            let (from, to) = (await elements.hit(a), await elements.hit(b))
+            try await noCode(Guard.code(drag: from?.names ?? [], from: bundle(of: from?.pid) ?? front?.bundleIdentifier ?? "", to: bundle(of: to?.pid) ?? front?.bundleIdentifier ?? ""))
             touched = Display.containing(b)
             clearWay(a)
             clearWay(b)

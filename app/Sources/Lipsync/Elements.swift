@@ -243,8 +243,8 @@ actor Elements {
                 AXUIElementCopyAttributeValue(n, kAXURLAttribute as CFString, &v)
                 if let u = (v as? URL)?.absoluteString ?? (v as? String), !u.isEmpty { out.append("url:" + u) }
             } else if role == "AXWindow" {
-                let t = string(n, kAXTitleAttribute)
-                if !t.isEmpty { out.append("win:" + t) }
+                // 제목이 비어 있어도 창까지 올라왔다는 표시로 남긴다.
+                out.append("win:" + string(n, kAXTitleAttribute))
             }
             if role == "AXWindow" || role == "AXApplication" { break }
             node = element(n, kAXParentAttribute)
@@ -282,6 +282,13 @@ actor Elements {
             node = Self.element(n, kAXParentAttribute)
         }
         return []
+    }
+
+    /// 초점이 있는 칸에 지금 들어 있는 글. 비밀번호 칸이면 빈 글.
+    func focusValue() -> String {
+        guard let f = Self.element(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute),
+              Self.string(f, kAXSubroleAttribute) != "AXSecureTextField" else { return "" }
+        return Self.string(f, kAXValueAttribute)
     }
 
     func focusAreas() -> [String] { Self.areas(Self.element(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute)) }

@@ -52,7 +52,7 @@ enum Prefs {
     }
     /// 글로 시키는 칸을 여는 단축키.
     static var typeKey: (code: Int, mods: Int) {
-        get { (d.object(forKey: "typeKeyCode") as? Int ?? kVK_Return, d.object(forKey: "typeKeyMods") as? Int ?? (controlKey | optionKey)) }
+        get { (d.object(forKey: "typeKeyCode") as? Int ?? kVK_Space, d.object(forKey: "typeKeyMods") as? Int ?? (controlKey | optionKey | shiftKey)) }
         set { d.set(newValue.code, forKey: "typeKeyCode"); d.set(newValue.mods, forKey: "typeKeyMods") }
     }
     static var hotKeyLabel: String { label(hotKey) }
@@ -147,6 +147,7 @@ final class SettingsModel: ObservableObject {
     var onPanel: (Bool) -> Void = { _ in }
     var onHotKey: () -> Bool = { true }
     var onTypeKey: () -> Bool = { true }
+    var onRecording: (Bool) -> Void = { _ in }
     var onSpeaks: (Bool) -> Void = { _ in }
     var onFilter: (Bool) -> Void = { _ in }
     var onVoice: (String) -> Void = { _ in }
@@ -279,6 +280,7 @@ final class SettingsModel: ObservableObject {
         recording = !typing
         recordingType = typing
         keyNote = ""
+        onRecording(true)
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
             MainActor.assumeIsolated {
                 guard let self else { return }
@@ -312,13 +314,25 @@ final class SettingsModel: ObservableObject {
                     }
                     self.hotKey = Prefs.hotKeyLabel
                 } else if e.keyCode != UInt16(kVK_Escape) { return }
-                self.recording = false
-                self.recordingType = false
-                if let m = self.monitor { NSEvent.removeMonitor(m) }
-                self.monitor = nil
+                self.endRecording()
             }
             return nil
         }
+        // 창을 닫거나 그냥 두면 단축키가 풀린 채 남는다. 잠시 뒤 스스로 그만둔다.
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(15))
+            self?.endRecording()
+        }
+    }
+
+    /// 단축키 받기를 끝내고 걸어 둔 단축키를 다시 건다.
+    private func endRecording() {
+        guard let m = monitor else { return }
+        NSEvent.removeMonitor(m)
+        monitor = nil
+        recording = false
+        recordingType = false
+        onRecording(false)
     }
 
     func trash(_ note: URL) {
