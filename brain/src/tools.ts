@@ -299,27 +299,39 @@ export const makeMacServer = () => createSdkMcpServer({
           if (stuck) work.gotStuck(stuck)
           const patch = { state: 'keep' as const, ...(progress !== undefined && { note: progress }), wait: wait_sec ?? 3 }
           const now = todos.keeping()
-          if (order) Object.assign(patch, { orders: [...(now?.orders ?? []), order].slice(-20) })
+          // 번호를 주어 지금 돌지 않는 일을 다시 여는 것인지. 그러면 덧붙인 지시와 목표는 다시 여는 그 일의 것이다.
+          const reopening = id !== undefined && id !== now?.id
+          const target = reopening ? todos.byId(id) : now
+          if (order) Object.assign(patch, { orders: [...(target?.orders ?? []), order].slice(-20) })
           if (for_min) Object.assign(patch, { until: Date.now() + for_min * 60_000 })
-          // 멈춘 계속하는 일을 번호로 다시 열면(같은 일이라는 비서의 판단) 그 일의 마지막 계획을 이어받을 수 있는지 본다.
-          if (id !== undefined && id !== now?.id) {
-            todos.set(id, patch)
-            work.keepReopened(id)
+          // 목표를 바꿀지는 비서가 판단한다(what 을 준 것이 그 판단). 다만 목표는 사용자의 말로만 바뀌므로, 사용자의 말 없이 앱이 시킨 차례에는 바뀌지 않는다. 같음은 글자 그대로만 본다.
+          const turned = !!target && !!what && what !== target.what && !work.isRepeat()
+          const kept = !!target && !!what && !turned ? (what === target.what ? '지금 목표와 같음' : '앱이 시킨 차례') : ''
+          const goal = turned && target ? { what, asked: `${target.asked ?? target.what} ⇒ (목표를 바꾼 말) ${work.lastSaid().split(' / ').pop()?.split('\n')[0]}`.slice(-900) } : {}
+          let reopened = ''
+          if (reopening) {
+            todos.set(id, { ...patch, ...goal })
+            // 같은 일을 번호로 다시 열면 그 일의 마지막 계획을 이어받을 수 있는지 본다. 목표를 고쳤으면 이어받지 않고 새 계속하는 일과 같은 길로 간다(첫 계획 기다림이 섬).
+            const took = turned ? (work.keepStarted(), false) : work.keepReopened(id)
+            reopened = [
+              `계속하는 일 [${id}] 을 다시 열었다.`,
+              turned ? `목표를 "${what}" 로 고쳤다.` : kept && `목표는 고치지 않았다(${kept}).`,
+              took ? '계획 담당이 그 일의 마지막 계획을 이어받아 다시 살피고 있다.' : '첫 계획이 아직 없고 계획 담당이 살피고 있다.',
+            ].filter(Boolean).join(' ')
           }
-          // 목표를 바꿀지는 비서가 판단한다. 다만 목표는 사용자의 말로만 바뀌므로, 사용자의 말 없이 앱이 시킨 차례에는 바뀌지 않는다.
-          else if (now) {
-            const turned = !!what && what !== now.what && !work.isRepeat()
-            todos.set(now.id, { ...patch, ...(turned && { what, asked: `${now.asked ?? now.what} ⇒ (목표를 바꾼 말) ${work.lastSaid().split(' / ').pop()?.split('\n')[0]}`.slice(-900) }) })
-          }
+          else if (now) todos.set(now.id, { ...patch, ...goal })
           else if (what) todos.add(what, 'keep', { note: progress ?? '', wait: wait_sec ?? 3, asked: work.lastSaid().slice(0, 600), ...(order && { orders: [order] }), ...(aim && { aim }), ...(for_min && { until: Date.now() + for_min * 60_000 }) })
           else throw new Error('처음 시작할 때는 what 이 있어야 한다.')
           work.record(`계속하는 일: ${what ?? ''} ${progress ?? ''} ${order ? `지시: ${order}` : ''} ${stuck ? `막힌 것: ${stuck}` : ''}`)
           // 목표와 덧붙은 지시가 어떻게 남았는지 기록에 남긴다.
-          const kept = todos.keeping()
-          if (kept && (fresh || order || what)) console.error(`계속하는 일의 목표: ${todos.text([kept]).replace(/\n\s*잘한다는 기준[^]*$/, '')}`)
+          // 목표가 실제로 고쳐졌을 때(와 처음, 덧붙인 지시)만 목표 기록 줄을 찍는다. what 을 줬는데 고치지 않았으면 그렇다고 찍는다.
+          const shown = todos.keeping()
+          if (shown && (fresh || order || turned)) console.error(`계속하는 일의 목표: ${todos.text([shown]).replace(/\n\s*잘한다는 기준[^]*$/, '')}`)
+          else if (kept) console.error(`계속하는 일의 목표를 고치지 않음(${kept}): ${what}`)
           if (fresh) work.keepStarted()
           if (aim) return `적었다. 감독이 정한 기준이다. 이 기준으로 진전을 재고 그대로 따른다.\n${aim}`
-          return stuck ? '적었다. 막힌 것은 감독이 살펴본다. 답을 마치면 감독의 말이 온다.' : '적었다. 이번 차례를 마쳤으면 답을 마친다. 다음 차례는 앱이 시킨다.'
+          const rest = stuck ? '막힌 것은 감독이 살펴본다. 답을 마치면 감독의 말이 온다.' : '이번 차례를 마쳤으면 답을 마친다. 다음 차례는 앱이 시킨다.'
+          return `적었다. ${reopened ? `${reopened} ` : ''}${rest}`
         })
       },
     ),

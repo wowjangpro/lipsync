@@ -70,12 +70,13 @@ export function keepStarted() {
   planning = true
   wakePlanner()
 }
-/** 멈춘 계속하는 일을 번호로 다시 열었다. 그 일의 마지막 계획을 이어받을 수 있으면 이어받고, 계획 담당을 곧바로 깨운다. */
-export function keepReopened(id: number) {
+/** 멈춘 계속하는 일을 번호로 다시 열었다. 그 일의 마지막 계획을 이어받을 수 있으면 이어받고, 계획 담당을 곧바로 깨운다. 이어받았으면 true. */
+export function keepReopened(id: number): boolean {
   const took = planner.resume(app, id)
   console.error(`번호로 다시 연 계속하는 일 ${id}: ${took ? '마지막 계획을 이어받음' : '이어받을 계획 없음'}`)
   planning = true
   wakePlanner()
+  return took
 }
 /** 첫 계획 전에 누르는 규칙을 돌려보낸다. 돌려보냄이 알리는 대로 계획 담당이 지금 살피게 깨우고, 일지 파일의 사실을 돌려준다. 조작 수와 감독이 볼 조작 수는 올리지 않는다. */
 export function returnedFirst(): string {
