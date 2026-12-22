@@ -616,6 +616,13 @@ listen((m) => {
       return
     case 'untrust': return outgoing.untrust(m.host)
     case 'permit':
+      // 사용자가 멈춘 동안 묶여 실제로 시작하지 않은 일정의 미리 허락한 범위로는 승인하지 않는다.
+      // 앱은 그 일정을 도는 중으로 잡아 둔 채 사용자 일의 승인에 그 범위를 물을 수 있다. 범위 밖으로 답하면 사용자에게 묻게 된다.
+      if (schedule.unstartedScope(m.allowed)) {
+        console.error('묶여 시작하지 않은 일정의 미리 허락 범위라 쓰지 않음')
+        send({ t: 'permitted', ok: false })
+        return
+      }
       void work.permitted(m.what, m.allowed).then((ok) => send({ t: 'permitted', ok }), () => send({ t: 'permitted', ok: false }))
       return
     case 'result': return settle(m)
