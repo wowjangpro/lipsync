@@ -236,6 +236,7 @@ if let path = value("--transcribe") {
     // 파일 옆에 "파일.cuts"(줄마다 "시작초|글")가 있으면 그 경계로 조각을 지어 넘긴다. 한 덩어리 안에서 목소리가 바뀌는 말을 넣는 길이다.
     // mixed: 를 붙이면 섞인 덩어리로 보고, 어느 상태에서도 확인된 목소리가 되지 않는지(말로 승인되지 않는지) 본다.
     // heard: 를 붙이면 그 파일을 받아쓰기에 흘려 넣어, 나온 마디마다 받아쓰기가 지은 조각과 함께 넣는다(기준이 선 두 상태에서만). 받아쓴 글은 찍지 않는다.
+    // 파일 자리에 "가.wav+나.wav" 처럼 + 로 이으면 0.4초 무음을 끼워 한 덩어리로 잇고, 이은 자리를 조각 경계로 삼는다. 소리 파일을 미리 이어 둘 필요가 없다.
     Task { @MainActor in
         var failed = 0, checked = 0
         func check(_ name: String, _ got: String, _ want: String) {
@@ -391,6 +392,21 @@ if let path = value("--transcribe") {
                     let mixed = arg.hasPrefix("mixed:")
                     let heard = arg.hasPrefix("heard:")
                     let path = want == nil && !mixed && !heard ? arg : String(arg[arg.index(after: arg.firstIndex(of: ":")!)...])
+                    // + 로 이은 파일들은 무음을 끼워 한 덩어리로 잇고 이은 자리마다 조각을 짓는다.
+                    let parts = path.split(separator: "+").map(String.init)
+                    if parts.count > 1 {
+                        var clip: [Float] = [], starts: [Int] = []
+                        for (i, part) in parts.enumerated() {
+                            if i > 0 { clip += Array(repeating: 0, count: 6400) }
+                            let piece = try samples(part)
+                            guard !piece.isEmpty else { throw CocoaError(.fileReadCorruptFile, userInfo: [NSFilePathErrorKey: part]) }
+                            starts.append(clip.count)
+                            clip += piece
+                        }
+                        // 조각은 다음 조각이 시작하는 자리까지다(끼운 무음은 앞 조각에 든다. .cuts 와 같은 꼴).
+                        let pieces = parts.indices.map { Ears.Piece(text: URL(filePath: parts[$0]).deletingPathExtension().lastPathComponent, from: starts[$0], to: $0 + 1 < starts.count ? starts[$0 + 1] : clip.count) }
+                        return (parts.map { URL(filePath: $0).deletingPathExtension().lastPathComponent }.joined(separator: "+") + "(조각 \(pieces.count))", want, mixed, clip, pieces, nil)
+                    }
                     let clip = try samples(path)
                     // 받아쓰기 대신 주어진 경계로 조각을 짓는다. --mix-check 와 같은 꼴이다.
                     var pieces: [Ears.Piece] = []
