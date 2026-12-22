@@ -36,7 +36,7 @@ const PLAIN = '알겠어요. 더 할 것이 있을까요?'
 const FIXED = '시험으로 바로잡은 답'
 const UNSEEN = '결과를 따로 확인하지는 못했습니다'
 const screen = { text: '이 모니터의 앞쪽 앱: 메모 / 창: 새로운 메모\n[1] 글 칸 (400,300) 빈 메모' }
-interface Tap { role: string; text?: string; tool?: string; open?: boolean; init?: boolean; interrupt?: boolean; judged?: boolean }
+interface Tap { role: string; text?: string; tool?: string; open?: boolean; init?: boolean; interrupt?: boolean; judged?: boolean; late?: boolean }
 interface Out { t: string; [k: string]: unknown }
 
 /** 꾸민 SDK 로 두뇌 하나를 띄운다. 판마다 새로 띄워 앞 판의 할 일이 남지 않게 한다. home 을 주면 그 폴더(일정 파일 포함)를 그대로 쓴다. */
@@ -373,6 +373,19 @@ for (const [how, mark, gone, what] of [
     check(`${how}에 끊긴 차례의 ${what}이 그다음 조작 없는 차례의 답에 묻어 나가지 않음(끊긴 차례에서도 꺼내 버림)`, b.judged() === 1 && b.says(gone) === 0 && last?.text === PLAIN, `판정 ${b.judged()}번, 답 ${JSON.stringify(b.out().filter((m) => m.t === 'say'))}`)
   })
 }
+
+await part('도는 차례에 단추를 누른 뒤 결과 전에 잊기로 대화를 새로 엶(옛 차례의 결과가 새 대화의 답보다 늦음)', async () => {
+  const b = await brain('잊기')
+  await b.say('첫 일 ⟦창늦은결과⟧')
+  await b.until('스스로 시작한 차례', () => b.inits() >= 2)
+  await b.interrupt(false)
+  await b.sleep(100)
+  b.write({ t: 'forget' })
+  await b.say('지금 뭐 해?')
+  const early = !b.taps().some((t) => t.role === 'assistant' && t.late)
+  check('옛 차례의 결과보다 먼저 끝난 새 대화의 첫 답이 나감(renew 에서 표시를 내림)', early && b.says(PLAIN) === 2, `옛 결과보다 먼저 ${early}, 답 ${JSON.stringify(b.out().filter((m) => m.t === 'say'))}`)
+  await b.until('옛 차례의 늦은 결과', () => b.taps().some((t) => t.role === 'assistant' && t.late), 4000)
+})
 
 // ---- 정지 전에 시각이 된 일정 ----
 
