@@ -33,8 +33,10 @@ const BLOCKED = '사용자가 정지 단추나 멈추라는 말로 멈춘 뒤라
 const ACT = '{"steps":[{"action":"key","key":"space"}],"risky":""}'
 const CUT = '시험으로 꾸민 끊긴 차례의 글'
 const PLAIN = '알겠어요. 더 할 것이 있을까요?'
+const FIXED = '시험으로 바로잡은 답'
+const UNSEEN = '결과를 따로 확인하지는 못했습니다'
 const screen = { text: '이 모니터의 앞쪽 앱: 메모 / 창: 새로운 메모\n[1] 글 칸 (400,300) 빈 메모' }
-interface Tap { role: string; text?: string; tool?: string; open?: boolean; init?: boolean; interrupt?: boolean }
+interface Tap { role: string; text?: string; tool?: string; open?: boolean; init?: boolean; interrupt?: boolean; judged?: boolean }
 interface Out { t: string; [k: string]: unknown }
 
 /** 꾸민 SDK 로 두뇌 하나를 띄운다. 판마다 새로 띄워 앞 판의 할 일이 남지 않게 한다. home 을 주면 그 폴더(일정 파일 포함)를 그대로 쓴다. */
@@ -118,6 +120,7 @@ async function brain(name: string, opts: { home?: string; schedule?: object[]; e
     interrupts: () => taps().filter((t) => t.role === 'assistant' && t.interrupt).length,
     says: (part: string) => out.filter((m) => m.t === 'say' && String(m.text).includes(part)).length,
     inits: () => taps().filter((t) => t.role === 'assistant' && t.init).length,
+    judged: () => taps().filter((t) => t.role === 'assistant' && t.judged).length,
     bodies: () => bodies().length,
     schedule: (): { id: number }[] => { try { return JSON.parse(readFileSync(join(guides, 'schedule.json'), 'utf8')) } catch { return [] } },
     stop() { p.kill('SIGKILL'); alive = null },
@@ -341,6 +344,35 @@ await part('단추로 끊긴 차례가 주고받기 한도에 닿은 결과로 �
   check('한도 결과여도 끊긴 차례의 글과 마무리 말을 보내지 않음', b.says(CUT) === 0 && b.says('너무 오래') === 0 && b.out().filter((m) => m.t === 'say').length === 0, JSON.stringify(b.out().filter((m) => m.t === 'say')))
   check('마무리 말을 쓰게 하는 감독 부름도 하지 않음', !b.roleTexts('advisor').some((t) => t.includes('[마무리]')))
 })
+
+// 감독이 통과시키며 남긴 바로잡은 답과 확인 못함은 꺼내 갈 때 지워진다. 끊긴 차례에서 꺼내지 않으면 다음 진짜 답에 묻어 나간다.
+// 다음 차례가 조작 없이 끝나면 끝내기 훅이 판정하지 않아 그 값을 덮어쓰지 않기 때문이다.
+
+await part('조작한 차례의 판정이 바로잡은 답과 확인 못함을 남김(꾸민 판정이 이어졌는지)', async () => {
+  const b = await brain('판정보통')
+  await b.say(`일 해 줘 ⟦판정 act ${ACT}⟧ ⟦바로잡음⟧`)
+  check('끊기지 않은 차례에는 감독이 바로잡은 답이 나감', b.judged() === 1 && b.says(FIXED) === 1, `판정 ${b.judged()}번, 답 ${JSON.stringify(b.out().filter((m) => m.t === 'say'))}`)
+  await b.say(`일 해 줘 ⟦판정 act ${ACT}⟧ ⟦판정없음⟧`)
+  check('끊기지 않은 차례에는 판정을 받지 못했으면 확인 못함이 붙음', b.judged() === 2 && b.says(UNSEEN) === 1, `판정 ${b.judged()}번, 답 ${JSON.stringify(b.out().filter((m) => m.t === 'say'))}`)
+})
+
+for (const [how, mark, gone, what] of [
+  ['판정 직후', '⟦바로잡음⟧', FIXED, '바로잡은 답'],
+  ['판정 직후', '⟦판정없음⟧', UNSEEN, '확인 못함'],
+  ['판정 도중', '⟦바로잡음⟧ ⟦판정느림⟧', FIXED, '바로잡은 답'],
+] as const) {
+  await part(`${how}에 단추로 끊긴 차례의 ${what}`, async () => {
+    const b = await brain('판정끊김')
+    await b.say(`일 해 줘 ⟦판정대기 act ${ACT}⟧ ${mark}`, { hold: true })
+    if (how === '판정 직후') await b.until('판정이 끝남', () => b.judged() === 1)
+    else await b.until('감독이 판정을 받음', () => b.roleTexts('advisor').some((t) => /^\[판정\]$/m.test(t)))
+    await b.interrupt()
+    check(`${how}에 끊긴 차례의 ${what}을 그 자리에서 내보내지 않음`, b.says(gone) === 0 && b.says('판정 받은 차례의 글') === 0, JSON.stringify(b.out().filter((m) => m.t === 'say')))
+    await b.say('지금 뭐 해?')
+    const last = b.out().filter((m) => m.t === 'say').at(-1)
+    check(`${how}에 끊긴 차례의 ${what}이 그다음 조작 없는 차례의 답에 묻어 나가지 않음(끊긴 차례에서도 꺼내 버림)`, b.judged() === 1 && b.says(gone) === 0 && last?.text === PLAIN, `판정 ${b.judged()}번, 답 ${JSON.stringify(b.out().filter((m) => m.t === 'say'))}`)
+  })
+}
 
 // ---- 정지 전에 시각이 된 일정 ----
 
