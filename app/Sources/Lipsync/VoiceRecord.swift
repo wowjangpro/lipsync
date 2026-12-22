@@ -134,6 +134,13 @@ enum ClipStore {
 
     static let kinds = ["owner", "ambient", "mixed"]
 
+    /// Ears.isFiller(Ears.swift, "말이 아닌 소리와 추임새") 의 사본. 그 함수가 private 이라 다시 적었다. 바뀌면 같이 고친다.
+    /// 파일 끝에 남은 중간 글이 추임새였는지 가르는 데만 쓴다.
+    static func looksFiller(_ s: String) -> Bool {
+        let t = s.filter { $0.isLetter || $0.isNumber }
+        return t.isEmpty || t.allSatisfy { "어음아흠으".contains($0) }
+    }
+
     /// 묶음 이름으로 쓸 수 없는 까닭. 쓸 수 있으면 nil.
     static func setNameProblem(_ name: String) -> String? {
         if name.isEmpty { return "빈 이름" }
@@ -332,8 +339,9 @@ final class VoiceRecorder {
             print("  \(file.lastPathComponent): 덩어리 \(me.fromSource)개")
             if me.fromSource == 0 { empty.append(file.lastPathComponent) }
             if let rest = me.leftover, !rest.isEmpty {
-                if ears.lastClip != me.clipAtLeftover {
-                    // Ears 가 마디를 잘랐는데 onUtterance 를 부르지 않았다. 추임새라 넘기지 않은 것이고 앱에서도 넘어가지 않는다.
+                // Ears 가 마디를 잘랐는데 onUtterance 를 부르지 않은 까닭은 둘이다. 추임새(앱도 넘기지 않음)이거나,
+                // 파일이 끝나 듣기를 닫으며 마디를 넘기기 전에 멈춘 것(파일 방식에서만 생기는 빠짐). 남은 글로 가른다.
+                if ears.lastClip != me.clipAtLeftover, ClipStore.looksFiller(rest) {
                     filler.append(file.lastPathComponent)
                     print("  알림: \(file.lastPathComponent) 의 마지막 소리는 Ears 가 추임새로 보고 넘기지 않음(앱도 같음): \"\(rest)\"")
                 } else {
