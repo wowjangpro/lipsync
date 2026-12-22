@@ -5,7 +5,8 @@ root="${0:A:h:h}"
 "$root/scripts/make-signing-cert.sh"
 # 승인 대답 판정을 합치는 규칙이나 두뇌가 끝나는 길이 틀어진 채로는 묶음을 만들지 않는다. 모델도 화면도 쓰지 않는 점검이다.
 (cd "$root/brain" && npm ci --silent && npm run --silent check && npm run --silent judge-check && npm run --silent exit-check)
-(cd "$root/app" && swift build -c release)
+# 승인을 기다리는 중의 말을 다루는 규칙(목소리 갈래, 물음 번호, 섞인 덩어리)이 틀어진 채로는 묶음을 만들지 않는다. 소리 파일 없이 값만 넣는 점검이라 마이크도 화면도 쓰지 않는다.
+(cd "$root/app" && swift build -c release && ./.build/release/Lipsync --approve-check | tail -1)
 
 app="$root/dist/Lipsync.app"
 rm -rf "$app"
