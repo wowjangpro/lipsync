@@ -22,8 +22,11 @@ final class Voice {
     private static func number(_ key: String, _ fallback: Double) -> Double { ProcessInfo.processInfo.environment[key].flatMap(Double.init) ?? fallback }
     /// 이만큼 일을 시킨 뒤에 주인을 정한다.
     private static let need = Int(number("LIPSYNC_VOICE_AFTER", 20))
-    /// 주인 목소리와 이보다 멀면 다른 사람으로 본다.
-    private static let limit = Float(number("LIPSYNC_VOICE_LIMIT", 0.45))
+    /// 주인이 정해진 뒤 들은 말을 두뇌로 넘길지 정하는 문. 덩어리 전체가 주인 목소리와 이보다 멀면 다른 사람으로 본다. 말이 끝나기 전 주인 목소리인지 미리 가릴 때도 이 값이다.
+    /// 0.51: 한 날 한 자리의 사용자 녹음에서 0.45 로 버려지던 주인 지시 일부가 넘어가고, 주변 소리의 가장 가까운 값(0.54)보다 아래다.
+    private static let gate = Float(number("LIPSYNC_VOICE_LIMIT", 0.51))
+    /// 기준 목소리(일을 시킨 목소리, 승인 대답을 견주는 기준, 조각을 견주는 기준, 씨앗)와 같은 목소리로 보는 한계. 말로 하는 승인을 확인하는 안전 쪽 값이라 문과 따로 두고 바꾸지 않는다.
+    private static let limit: Float = 0.45
     /// 이보다 짧은 말은 누구 목소리인지 가리기 어려워 그대로 받는다.
     private static let shortest = 1.0
     /// 한 덩어리를 조각으로 나눠 볼 때, 기준 목소리와 이보다 멀어야 다른 목소리라고 적는다. 한계와 이 값 사이는 모른다고 적는다.
@@ -113,6 +116,33 @@ final class Voice {
     }
 
     private static func distance(_ a: [Float], _ b: [Float]) -> Float { SpeakerUtilities.cosineDistance(a, b) }
+
+    // 거리로 가르는 판정. 자리마다 따로 두어 점검(--self-check)이 거리 값만으로 각 자리의 한계를 본다.
+    /// 주인이 정해진 뒤 문: 이 말을 받는지.
+    static func ownerTakes(_ d: Float) -> Bool { d < gate }
+    /// 확실히 그 목소리인 긴 말이라 기준을 조금 옮기는지(주인 기준과 일을 시킨 목소리 기준 둘 다).
+    static func follows(_ d: Float, seconds: Double) -> Bool { d < 0.25 && seconds >= 2 }
+    /// 익히는 중 일하는 동안: 일을 시킨 목소리의 말인지.
+    static func bossTakes(_ d: Float) -> Bool { d < limit }
+    /// 말이 끝나기 전 미리 가리기. 기준이 주인이면(locked) 문과 같은 한계, 일을 시킨 목소리면 그 한계다.
+    static func glanceWho(_ d: Float, locked: Bool) -> Who { (locked ? ownerTakes(d) : bossTakes(d)) ? .owner : .other }
+    /// 승인 대답의 목소리가 기준으로 확인되는지.
+    static func speaker(_ d: Float, mixed: Bool, unconfirmed: Bool) -> Speaker {
+        guard d < limit else { return .other }
+        return mixed || unconfirmed ? .unsure : .known
+    }
+    /// 승인을 기다리는 중 조각 하나를 기준 목소리로 재지 못했는지.
+    static func doubts(_ d: Float, seconds: Double) -> Bool { d >= limit || (seconds >= 6 && d >= 0.25) }
+    /// 한 덩어리 안 조각 하나가 기준 목소리와 이만큼 떨어졌을 때의 이름표. bundled 는 여러 마디를 묶어 잰 조각이다.
+    static func pieceKind(_ d: Float, seconds: Double, bundled: Bool) -> Part.Kind {
+        // 묶은 조각은 기준 목소리가 앞에 있으면 섞였어도 기준과 가깝게 나온다. 기준이라고는 적지 않는다.
+        if bundled { return d >= apart ? .other : .bundled }
+        // 긴 조각이 기준과 어중간하게 가까우면 그 안에 다른 목소리가 섞였을 수 있다. 한 사람의 긴 말은 훨씬 가깝게 나온다.
+        if seconds >= 6, d >= 0.25, d < limit { return .unsure }
+        return d < limit ? .mine : d >= apart ? .other : .unsure
+    }
+    /// 섞인 덩어리로 시작된 일에서 그 안의 목소리 하나를 씨앗으로 둘 때의 한계. 긴 조각은 기준이 선 뒤와 같은 한계다.
+    static func seedLimit(seconds: Double) -> Float { seconds >= pairStrong ? limit : seedLimit }
     private static func blend(_ a: [Float], _ b: [Float], _ share: Float) -> [Float] {
         let mixed = zip(a, b).map { $0 * (1 - share) + $1 * share }
         let size = mixed.reduce(0) { $0 + $1 * $1 }.squareRoot()
@@ -147,8 +177,8 @@ final class Voice {
         }
         let d = Self.distance(boss, print)
         onLog(String(format: "일을 시킨 목소리와의 거리 %.2f (%.1f초)", d, seconds))
-        guard d < Self.limit else { return false }
-        if d < 0.25, seconds >= 2 { self.boss = Self.blend(boss, print, 0.1) }
+        guard Self.bossTakes(d) else { return false }
+        if Self.follows(d, seconds: seconds) { self.boss = Self.blend(boss, print, 0.1) }
         return true
     }
 
@@ -244,11 +274,7 @@ final class Voice {
                 guard let p = prints[i] else { parts[i].kind = parts[i].kind == .bundled ? .bundled : .unsure; continue }
                 let d = Self.distance(base, p)
                 parts[i].distance = d
-                // 묶은 조각은 기준 목소리가 앞에 있으면 섞였어도 기준과 가깝게 나온다. 기준이라고는 적지 않는다.
-                if parts[i].kind == .bundled { if d >= Self.apart { parts[i].kind = .other } }
-                // 긴 조각이 기준과 어중간하게 가까우면 그 안에 다른 목소리가 섞였을 수 있다. 한 사람의 긴 말은 훨씬 가깝게 나온다.
-                else if parts[i].seconds >= 6, d >= 0.25, d < Self.limit { parts[i].kind = .unsure }
-                else { parts[i].kind = d < Self.limit ? .mine : d >= Self.apart ? .other : .unsure }
+                parts[i].kind = Self.pieceKind(d, seconds: parts[i].seconds, bundled: parts[i].kind == .bundled)
             }
         } else {
             // 차례대로 묶는다. 각 목소리는 그 목소리로 처음 들린 조각이 대표다.
@@ -409,13 +435,13 @@ final class Voice {
         if state.mode == "locked", let owner = state.owner {
             let d = Self.distance(owner, print)
             onLog(String(format: "목소리 거리 %.2f (%.1f초)", d, seconds))
-            guard d < Self.limit else {
+            guard Self.ownerTakes(d) else {
                 passed = (text, print)
                 skipped = Array((skipped + [(text, print)]).suffix(5))
                 return false
             }
             // 확실히 주인인 말로 기준을 조금씩 따라가게 한다.
-            if d < 0.25, seconds >= 2 {
+            if Self.follows(d, seconds: seconds) {
                 state.owner = Self.blend(owner, print, 0.05)
                 save()
             }
@@ -455,7 +481,7 @@ final class Voice {
         if Date().timeIntervalSince(glance.at) < 0.4 { return glance.who }
         var who = Who.tooShort
         if Double(samples.count) / 16000 >= Self.shortest, let print = try? diarizer.extractSpeakerEmbedding(from: samples), diarizer.validateEmbedding(print) {
-            who = Self.distance(owner, print) < Self.limit ? .owner : .other
+            who = Self.glanceWho(Self.distance(owner, print), locked: state.mode == "locked")
         }
         glance = (Date(), who)
         return who
@@ -474,15 +500,14 @@ final class Voice {
     /// pieces 가 거짓이면 조각 확인(heardUnconfirmed)을 보지 않는다. 점검이 이 확인 전의 답과 견주는 데만 쓴다.
     func lastSpeaker(pieces: Bool = true) -> Speaker {
         guard state.mode != "off", diarizer != nil, let print = heardPrint, let base = answerBase else { return .unsure }
-        guard Self.distance(base, print) < Self.limit else { return .other }
-        return heardMixed || (pieces && heardUnconfirmed) ? .unsure : .known
+        return Self.speaker(Self.distance(base, print), mixed: heardMixed, unconfirmed: pieces && heardUnconfirmed)
     }
 
     /// 승인을 기다리는 중에 들린 여러 조각의 말을 조각마다 기준 목소리와 견준다. 하나라도 기준 목소리로 재지 못하면 heardUnconfirmed 를 세운다.
     /// 덩어리 전체가 기준과 가까워도 잰다. 끝에 붙은 옆 사람의 짧은 대답은 전체 거리에 드러나지 않는다. 짧은 조각은 특징을 뽑지 않고 바로 모름으로 친다.
     /// 아무것도 바꾸지 않는다(무리, 주인 목소리, 일을 시킨 목소리, heardPrint 그대로). lastSpeaker 가 known 일 수 없는 말(섞였다고 섰음, 기준이 없음, 덩어리가 기준과 멂)은 재지 않는다.
     private func confirm(_ samples: [Float], pieces: [Ears.Piece], with diarizer: DiarizerManager) {
-        guard pieces.count > 1, !heardMixed, let print = heardPrint, let base = answerBase, Self.distance(base, print) < Self.limit else { return }
+        guard pieces.count > 1, !heardMixed, let print = heardPrint, let base = answerBase, Self.speaker(Self.distance(base, print), mixed: false, unconfirmed: false) == .known else { return }
         let began = Date()
         defer { heardTally.ask = Date().timeIntervalSince(began) * 1000 }
         let clips = pieces.map { Self.voiced(samples[max(0, $0.from)..<min(max(0, $0.to), samples.count)]) }
@@ -499,7 +524,7 @@ final class Voice {
                 guard let p = (try? diarizer.extractSpeakerEmbedding(from: clips[i])).flatMap({ diarizer.validateEmbedding($0) ? $0 : nil }) else { doubt(i, "누구 목소리인지 가리지 못함"); break }
                 let d = Self.distance(base, p)
                 // 한 사람의 긴 말은 기준과 훨씬 가깝게 나온다. 긴 조각이 어중간하게 가까우면 그 안에 다른 목소리가 섞였을 수 있다.
-                if d >= Self.limit || (seconds >= 6 && d >= 0.25) { doubt(i, String(format: "기준 목소리로 재지 못함 %.2f", d)); break }
+                if Self.doubts(d, seconds: seconds) { doubt(i, String(format: "기준 목소리로 재지 못함 %.2f", d)); break }
                 told.append(String(format: "기준 목소리 %.2f (%.1f초)", d, seconds))
             }
         }
@@ -639,7 +664,7 @@ final class Voice {
                     onLog(unsure ? "누구 말인지 확인되지 않은 덩어리로 시작된 일이라 기준 목소리가 설 때까지 모두 받음" : "짧은 말로 시작된 일이라 기준 목소리가 설 때까지 모두 받음")
                     // 시작한 말의 말소리가 넉넉하면 그 목소리를 씨앗으로 둔다. 두뇌로 넘긴 뒤라 여기서 뽑아도 늦어지는 것이 없다.
                     // 목소리가 섞인 덩어리로 시작됐으면 그 안의 목소리들이 씨앗이다. 긴 조각의 특징은 기준이 선 뒤와 같은 한계로 본다.
-                    seeds = said.voices.map { ($0.print, $0.seconds >= Self.pairStrong ? Self.limit : Self.seedLimit) }
+                    seeds = said.voices.map { ($0.print, Self.seedLimit(seconds: $0.seconds)) }
                     if !seeds.isEmpty { onLog("덩어리 안의 목소리 \(seeds.count)가지를 씨앗으로 둠") }
                     if let sound = said.short, let diarizer {
                         let seconds = Double(sound.count) / 16000
@@ -732,8 +757,37 @@ final class Voice {
 extension Voice {
     static func benchDistance(_ a: [Float], _ b: [Float]) -> Float { distance(a, b) }
     static func benchBlend(_ a: [Float], _ b: [Float], _ share: Float) -> [Float] { blend(a, b, share) }
-    static var benchLimit: Float { limit }
+    /// 분석 도구의 "지금 방식" 이 재는 문의 한계(미리 가리기의 주인 갈래도 같은 값).
+    static var benchLimit: Float { gate }
     static var benchShortest: Double { shortest }
+
+    /// 자리마다 한계를 거리 값만으로 본다(--self-check, 모델 없이). 문과 미리 가리기의 주인 갈래만 0.51 이고 나머지는 0.45 그대로인지.
+    static func limitCheck() -> (count: Int, failed: [String]) {
+        var count = 0, failed: [String] = []
+        func expect(_ name: String, _ ok: Bool) {
+            count += 1
+            if !ok { failed.append(name) }
+        }
+        expect("문: 주인과 0.48 이면 받음", ownerTakes(0.48))
+        expect("문: 주인과 0.51 이면 버림(미만이면 받음)", !ownerTakes(0.51))
+        expect("승인 확인: 기준과 0.48 이면 다른 목소리", speaker(0.48, mixed: false, unconfirmed: false) == .other)
+        expect("승인 확인: 기준과 0.44 이면 확인됨", speaker(0.44, mixed: false, unconfirmed: false) == .known)
+        expect("승인을 기다리는 중 조각: 기준과 0.48 이면 재지 못함", doubts(0.48, seconds: 2))
+        expect("따라가기: 0.48 인 긴 말로는 기준을 옮기지 않음", !follows(0.48, seconds: 3))
+        expect("따라가기: 0.24 인 2초 말로는 옮김", follows(0.24, seconds: 2))
+        expect("따라가기: 0.26 이면 옮기지 않음", !follows(0.26, seconds: 3))
+        expect("미리 가리기: 주인 기준과 0.48 이면 주인", glanceWho(0.48, locked: true) == .owner)
+        expect("미리 가리기: 일을 시킨 목소리 기준과 0.48 이면 다른 목소리", glanceWho(0.48, locked: false) == .other)
+        expect("일을 시킨 목소리: 0.48 이면 받지 않음", !bossTakes(0.48))
+        expect("일을 시킨 목소리: 0.44 이면 받음", bossTakes(0.44))
+        expect("조각: 기준과 0.48 이면 기준 목소리가 아님", pieceKind(0.48, seconds: 2, bundled: false) == .unsure)
+        expect("조각: 기준과 0.44 이면 기준 목소리", pieceKind(0.44, seconds: 2, bundled: false) == .mine)
+        expect("조각: 0.62 이면 다른 목소리, 0.58 이면 모름(apart 0.60)", pieceKind(0.62, seconds: 2, bundled: false) == .other && pieceKind(0.58, seconds: 2, bundled: false) == .unsure)
+        expect("묶은 조각: 0.62 이면 다른 목소리, 0.58 이면 묶음", pieceKind(0.62, seconds: 2, bundled: true) == .other && pieceKind(0.58, seconds: 2, bundled: true) == .bundled)
+        expect("씨앗: 긴 조각은 0.45, 짧은 조각은 0.6", seedLimit(seconds: 2) == 0.45 && seedLimit(seconds: 1) == 0.6)
+        expect("분석 도구가 읽는 문의 한계가 0.51", benchLimit == 0.51)
+        return (count, failed)
+    }
     /// enroll(_ samples:) 안에 숫자로 적힌 등록 규칙의 사본. 이보다 짧은 문장은 받지 않는다.
     static let benchEnrollSeconds = 1.5
     /// enroll(_ samples:) 안에 숫자로 적힌 등록 규칙의 사본. 첫 문장과 이보다 멀면 버린다.

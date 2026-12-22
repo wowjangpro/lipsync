@@ -414,7 +414,8 @@ final class VoiceBench {
     static func range(_ score: Int) -> (lo: Int, hi: Int) { score == 2 ? (-50, 50) : (25, 70) }
 
     let root: URL
-    let limit = Voice.benchLimit
+    /// 앱의 문의 한계. 손 자료 점검(wiringCheck)만 그 자료를 짠 0.45 로 바꿔 쓴다.
+    var limit = Voice.benchLimit
     let shortest = Voice.benchShortest
     var plans: [Plan] { [
         Plan(key: "now", title: String(format: "지금 (평균 기준, 한계 %.2f)", limit), score: 0, rule: 0),
@@ -1129,6 +1130,8 @@ extension VoiceBench {
         func near(_ a: Float?, _ b: Double) -> Bool { a.map { abs(Double($0) - b) < 0.0001 } ?? false }
         func unit(_ degrees: Double) -> [Float] { [Float(cos(degrees * .pi / 180)), Float(sin(degrees * .pi / 180))] }
         let bench = VoiceBench(root: URL(filePath: "/"))
+        // 아래 손 자료와 기대 값은 한계 0.45 로 짰다(75° 의 점수 0.5 가 한계 밖). 앱의 문의 한계가 바뀌어도 이 점검의 뜻은 그대로 둔다.
+        bench.limit = 0.45
         bench.sets = [Group(name: "o", kind: "owner", started: 0, sessions: []), Group(name: "a", kind: "ambient", started: 1, sessions: [])]
         // (묶음, 각도 또는 특징 없음, 초, 멈추라는 말, 쓰임)
         let rows: [(Int, Double?, Double, Bool, Role)] = [
@@ -1185,9 +1188,9 @@ extension VoiceBench {
     /// 둘째 부분은 실제 Voice 를 만들어 등록, 판정, 미리 가리기를 돌리고 도구의 계산과 견준다. Voice.swift 끝의 사본들이 원본과 같은 값을 내는지 보는 것이다.
     /// 둘째 부분은 LIPSYNC_GUIDES 가 바깥에서 주어졌고, 그 폴더가 녹음 폴더 아래의 빈 폴더일 때만 돈다. 사용자의 실제 voice.json 에는 닿을 수 없다.
     static func selfCheck(root: URL) async -> Never {
-        let plain = BenchMath.check(), wired = wiringCheck()
-        let math = (count: plain.count + wired.count, failed: plain.failed + wired.failed)
-        print("셈 점검: \(math.count)개 가운데 틀림 \(math.failed.count)개 (셈 \(plain.count)개, 손 자료로 본 짜임 \(wired.count)개)")
+        let plain = BenchMath.check(), wired = wiringCheck(), limits = Voice.limitCheck()
+        let math = (count: plain.count + wired.count + limits.count, failed: plain.failed + wired.failed + limits.failed)
+        print("셈 점검: \(math.count)개 가운데 틀림 \(math.failed.count)개 (셈 \(plain.count)개, 손 자료로 본 짜임 \(wired.count)개, 자리마다의 목소리 한계 \(limits.count)개)")
         for name in math.failed { print("  틀림: \(name)") }
         guard let given = ProcessInfo.processInfo.environment["LIPSYNC_GUIDES"] else {
             print("앱과의 견줌: 건너뜀 (LIPSYNC_GUIDES 를 녹음 폴더 아래의 빈 폴더로 주면 실제 등록, 판정, 미리 가리기와 견준다)")
