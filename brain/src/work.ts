@@ -200,17 +200,21 @@ export async function aim(what: string): Promise<string> {
   return text.slice(0, 900)
 }
 
-/** 예, 아니오로 답할 수 있는 뜻풀이를 감독에게 묻는다. 답을 받지 못하면 undefined. */
-export async function yesNo(question: string): Promise<boolean | undefined> {
+/** 예, 아니오로 답할 수 있는 뜻풀이를 감독에게 묻는다. 감독이 둘째 줄에 쓴 까닭도 함께 돌려준다. 답을 받지 못하면 verdict 가 undefined. */
+export async function yesNoWhy(question: string): Promise<{ verdict: boolean | undefined; why: string }> {
   // 답을 받지 못했으면 한 번 더 묻는다.
   for (let tries = 0; tries < 2; tries++) {
     const text = await advisor.ask([{ type: 'text', text: `[뜻풀이]\n${facts()}\n\n${question}\n첫 줄에 예 또는 아니오만 쓰고, 다음 줄에 까닭을 한 문장으로 쓴다.` }], 60)
-    if (/^\s*예/.test(text)) return true
-    if (/^\s*아니/.test(text)) return false
+    const why = text.split('\n').slice(1).join(' ').trim().slice(0, 300)
+    if (/^\s*예/.test(text)) return { verdict: true, why }
+    if (/^\s*아니/.test(text)) return { verdict: false, why }
     console.error(`감독이 뜻풀이에 답하지 못함(${tries + 1}번째): ${text.slice(0, 80) || '(없음)'}`)
   }
-  return undefined
+  return { verdict: undefined, why: '' }
 }
+
+/** 예, 아니오로 답할 수 있는 뜻풀이를 감독에게 묻는다. 답을 받지 못하면 undefined. */
+export const yesNo = async (question: string) => (await yesNoWhy(question)).verdict
 
 /**
  * 승인을 기다리는 중에 들린 말이 승인인지 감독이 정한다. 분명하지 않으면 null.

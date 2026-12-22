@@ -77,6 +77,8 @@ export function turnEnded() {
   if (!saidThisTurn) lastSaid = null
   saidThisTurn = false
 }
+/** 상태의 한국어 이름. 목록 글과 같은 것. */
+export const stateName = (s: State) => NAMES[s]
 
 /** 정지 단추나 Esc 로 멈춘 사실. */
 export const byButton = (at: number): Stop => ({ at, by: '사용자가 정지 단추나 Esc 로 멈춤' })
