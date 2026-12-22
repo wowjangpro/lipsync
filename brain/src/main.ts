@@ -1,6 +1,7 @@
 import { query, type Query, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
 import { HEED, IGNORE, SYSTEM_PROMPT } from './prompt.ts'
 import * as advisor from './advisor.ts'
+import * as brake from './brake.ts'
 import { makeJudge } from './approve.ts'
 import { asideFor, gateAfter, type Gate } from './gate.ts'
 import { index, reflexes } from './guides.ts'
@@ -251,6 +252,7 @@ async function read(current: Query) {
   try {
     for await (const m of current) {
       if (m.type === 'system' && m.subtype === 'init') {
+        brake.turnStarted()
         const tools = m.tools.filter((t) => t.startsWith('mcp__mac')).length
         console.error(`대화 시작: 맥 도구 ${tools}개`)
         if (tools) toolless = 0
@@ -296,6 +298,8 @@ async function read(current: Query) {
           held = text
         }
       } else if (m.type === 'result') {
+        // 차례가 끝났다. 정지 때 돌던 차례였으면 미뤄 둔 그물 풀기를 여기서 한다(멈춤 대기의 말을 넘기기 전에).
+        brake.turnEnded()
         unanswered = 0
         // 비서가 어느 표시도 쓰지 않고 차례를 마친 말은 가리지 못한 것이다. 받아들인 것으로 세지 않고, 앱이 기다리지 않게 닫아 준다.
         // 차례가 끝날 때까지 가려지지 않은 말은 두 가지다. 비서가 읽고도 표시를 쓰지 않았거나, 차례가 먼저 끝나 아직 읽지 못했거나.
@@ -361,6 +365,7 @@ async function read(current: Query) {
     }
   } catch (e) {
     if (current !== session) return
+    brake.turnEnded()
     const message = e instanceof Error ? e.message : String(e)
     send({ t: 'error', message, auth: /auth|401|token/i.test(message) })
     work.rest()
@@ -403,6 +408,7 @@ function askHandoff() {
 }
 
 function renew() {
+  brake.turnEnded()
   const old = inbox
   renewSoon = false
   carryOver = pastText()
@@ -426,11 +432,18 @@ let judging = 0
  * gate: 마이크로 들은 말이라 듣는 담당이 먼저 가려야 하면 'ask', 이미 비서에게 한 말로 가렸으면 'heeded',
  * 듣는 담당이 가리지 못했으면 'unsure', 듣는 담당을 거치지 않았으면 'none'. 갈래마다의 뜻은 gate.ts 에 있다.
  * voices: 그 말 안에서 목소리가 바뀌었을 때 앱이 붙인, 어느 부분이 누구 목소리인지 적은 한 줄.
+ * received: 두뇌가 앱에서 그 말을 받은 때. 미뤘다가 다시 불러도 처음 받은 때를 그대로 넘긴다(정지 앞에 받은 말로는 그물을 풀지 않게).
+ * again: 멈춤 대기에서 다시 넘기는 멈춤 낱말이라 정지를 다시 세우지 않는다.
  */
-function onUser(text: string, screen: Screen, fromApp: boolean, follow?: Follow, halted = false, uid?: number, gate: Gate = 'none', voices?: string) {
+function onUser(text: string, screen: Screen, fromApp: boolean, follow?: Follow, halted = false, uid?: number, gate: Gate = 'none', voices?: string, received = Date.now(), again = false) {
+  // 사용자가 멈춘 동안 시작하려 해 묶어 둔 일정의 글이면 비서에게 넘기지 않는다. 막힘이 풀릴 때 다시 알린다.
+  if (fromApp && schedule.drops(text)) {
+    if (unanswered === 0 && judging === 0 && !handing && !halting) send({ t: 'idle' })
+    return
+  }
   // 인수인계를 쓰는 동안 들어온 말은 새 대화에서 받는다.
   if (handing) {
-    afterHandoff.push(() => onUser(text, screen, fromApp, follow, halted, uid, gate, voices))
+    afterHandoff.push(() => onUser(text, screen, fromApp, follow, halted, uid, gate, voices, received, again))
     return
   }
   // 마이크로 들은 말은 비서에게 넘기기 전에 듣는 담당이 가린다. 멈추라는 말은 기다리지 않고 바로 넘긴다.
@@ -459,7 +472,7 @@ function onUser(text: string, screen: Screen, fromApp: boolean, follow?: Follow,
         console.error(`들은 말 ${uid}: 받아들임`)
         send({ t: 'heard', uid, heeded: true, ...(heard.voice && { voice: heard.voice }) })
       }
-      onUser(text, screen, fromApp, follow, halted, uid, gateAfter(verdict), voices)
+      onUser(text, screen, fromApp, follow, halted, uid, gateAfter(verdict), voices, received)
     })
     return
   }
@@ -467,19 +480,27 @@ function onUser(text: string, screen: Screen, fromApp: boolean, follow?: Follow,
   if (fromApp && stopped && (text.startsWith(KEEP_MARK) || text.startsWith(NUDGE_MARK))) return
   if (!fromApp) stopped = false
   if (!fromApp) idleTurns = 0
-  if (halted && unanswered > 0 && !halting) {
-    halting = true
+  if (halted && !again) {
+    // 멈추라는 말: 답을 기다리는 말이 없어도 도는 차례가 있으면 끊어야 하므로 늘 끊고, 그물을 세운다.
+    // 멈춤 대기는 끊긴 차례의 결과가 올 때만 풀리므로, 도는 차례가 있을 때만 세운다.
+    const busy = unanswered > 0 || brake.running()
+    brake.stop(received, busy)
+    if (busy) halting = true
     session.interrupt().catch((e) => console.error('중단 실패:', e))
   }
   if (halting) {
-    afterHalt.push(() => onUser(text, screen, fromApp, follow, halted, uid, gate, voices))
+    afterHalt.push(() => onUser(text, screen, fromApp, follow, halted, uid, gate, voices, received, true))
     return
   }
   send({ t: 'busy' })
   const during = unanswered > 0 && saids.length > 0
   unanswered++
   // 멈춘 사실의 근거로 쓸 마지막 사용자 말. 듣는 담당이 무시한 말과 앱이 보낸 글은 여기까지 오지 않거나 넣지 않는다.
-  if (!fromApp) todos.heard(text, gate === 'none' && !halted)
+  // 정지 뒤에 받은 사용자 말이 비서에게 넘어가면 그물을 푼다(멈춤 낱말 자체도).
+  if (!fromApp) {
+    todos.heard(text, gate === 'none' && !halted)
+    brake.heard(received)
+  }
   if (uid !== undefined && !fromApp && gate !== 'heeded') {
     heardOpen.push({ uid, during: during && !halted })
     // 비서가 표시 없이 그 말대로 움직이면 판정이 나가지 않는다. 비서에게 넘어갔다는 것은 먼저 알려, 앱이 들은 말을 보여 줄 수 있게 한다.
@@ -568,6 +589,8 @@ work.whenReturned(() => {
   deeper = true
   session.applyFlagSettings({ effortLevel: EFFORT_AFTER_RETURN }).catch((e) => console.error('생각 깊이를 올리지 못함:', e))
 })
+// 그물이 풀리면 멈춘 동안 묶어 둔 일정을 다시 알린다.
+brake.whenReleased(() => schedule.unhold())
 open()
 advisor.warm()
 listener.warm()
@@ -576,7 +599,14 @@ listen((m) => {
     case 'user': return onUser(m.text, m.screen, m.fromApp === true, m.follow, m.halted === true, m.uid, m.spoken === true ? 'ask' : 'none', typeof m.voices === 'string' && m.voices ? m.voices : undefined)
     case 'judge': return onJudge(m)
     case 'watched': return todos.watched(m.id, m.ok ? 'done' : 'failed')
-    case 'began': return schedule.started(m.id)
+    case 'began': {
+      // 사용자가 멈춘 동안 시작하려는 일정: 정지 전에 시각이 된 것은 소모하지 않고 묶고, 정지 뒤에 시각이 된 것은 그물을 푼다.
+      const at = schedule.atOf(m.id)
+      const since = brake.since()
+      if (since !== undefined && at !== undefined && at <= since) return schedule.hold(m.id, since)
+      if (at !== undefined) brake.began(at)
+      return schedule.started(m.id)
+    }
     case 'unschedule':
       try {
         schedule.remove(m.id)
@@ -604,7 +634,9 @@ listen((m) => {
       pressedAt = Date.now()
       if (unanswered > 0 && saids.length && !todos.pending().length) todos.add(saids.join(' / '), 'now')
       todos.pauseAll('사용자가 멈춤', todos.byButton(pressedAt))
-      if (unanswered > 0) session.interrupt().catch((e) => console.error('중단 실패:', e))
+      // 답을 기다리는 말이 없어도 결과 뒤 남은 말로 도는 차례가 있을 수 있어 늘 끊는다. 앱에 조작을 넘기지 않는 그물을 세운다.
+      brake.stop(pressedAt, unanswered > 0 || brake.running())
+      session.interrupt().catch((e) => console.error('중단 실패:', e))
   }
 })
 schedule.start()

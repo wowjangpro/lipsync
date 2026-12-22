@@ -1,8 +1,9 @@
-// 점검: 두뇌(main.ts)가 멈춘 사실과 들린 말의 갈래를 각 역할에 제대로 잇는지. stop-check 가 보지 못하는 main.ts·tools.ts·work.ts 의 이음을 본다.
+// 점검: 두뇌(main.ts)의 이음. stop-check 가 보지 못하는 main.ts·tools.ts·work.ts·wire.ts·schedule.ts 의 이음을 본다.
+// 멈춘 사실과 들린 말의 갈래가 각 역할에 가는지, 정지 뒤 조작을 앱에 넘기지 않는 그물이 서고 풀리는지, 정지 전에 시각이 된 일정을 묶었다 다시 알리는지.
 // 두뇌를 통째로 띄우되 SDK 의 query 를 꾸민 것(check/fake-sdk)으로 바꿔 모델을 부르지 않고 claude 프로세스도 띄우지 않는다.
-// 앱인 척 표준 입력으로 말을 넣고, 각 역할이 받은 글과 도구가 돌려준 글을 견준다. 하나라도 어긋나면 종료 값이 1 이다.
+// 앱인 척 표준 입력으로 말과 정지를 넣고, 각 역할이 받은 글, 도구가 돌려준 글, 앱으로 나간 조작 요청을 견준다. 하나라도 어긋나면 종료 값이 1 이다.
 import { spawn, type ChildProcess } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -12,7 +13,7 @@ let failed = 0
 function check(name: string, ok: boolean, detail = '') {
   checked++
   if (!ok) failed++
-  console.log(`${ok ? '통과' : '실패'} | ${name}${ok || !detail ? '' : ` | ${detail}`}`)
+  console.log(`${ok ? '통과' : '실패'} | ${name}${ok || !detail ? '' : ` | ${detail.slice(0, 300)}`}`)
 }
 
 const BRAIN = join(import.meta.dirname, '..')
@@ -27,24 +28,33 @@ process.on('exit', () => {
 
 const BUTTON = '멈춤(사용자가 정지 단추나 Esc 로 멈춤,'
 const UNSURE = '(마이크로 들린 말이다. 듣는 담당이 당신에게 한 말인지 가리지 못했다.)'
+const HEEDED = '(듣는 담당이 당신에게 한 말로 가렸다.)'
+const BLOCKED = '사용자가 정지 단추나 멈추라는 말로 멈춘 뒤라 이 조작은 하지 않았다'
+const ACT = '{"steps":[{"action":"key","key":"space"}],"risky":""}'
 const screen = { text: '이 모니터의 앞쪽 앱: 메모 / 창: 새로운 메모\n[1] 글 칸 (400,300) 빈 메모' }
-interface Tap { role: string; text?: string; tool?: string; open?: boolean }
+interface Tap { role: string; text?: string; tool?: string; open?: boolean; init?: boolean; interrupt?: boolean }
+interface Out { t: string; [k: string]: unknown }
 
-/** 꾸민 SDK 로 두뇌 하나를 띄운다. 판마다 새로 띄워 앞 판의 할 일이 남지 않게 한다. */
-async function brain(name: string) {
-  const home = mkdtempSync(join(dir, `${name}-`))
-  const tap = join(home, 'tap.jsonl')
-  const env: Record<string, string | undefined> = { ...process.env, WIRE_TAP: tap, LIPSYNC_GUIDES: join(home, 'guides'), LIPSYNC_HISTORY: join(home, 'history') }
+/** 꾸민 SDK 로 두뇌 하나를 띄운다. 판마다 새로 띄워 앞 판의 할 일이 남지 않게 한다. home 을 주면 그 폴더(일정 파일 포함)를 그대로 쓴다. */
+async function brain(name: string, opts: { home?: string; schedule?: object[]; env?: Record<string, string> } = {}) {
+  const home = opts.home ?? mkdtempSync(join(dir, `${name}-`))
+  const tap = join(home, `tap-${Date.now()}.jsonl`)
+  const guides = join(home, 'guides')
+  if (opts.schedule) {
+    mkdirSync(guides, { recursive: true })
+    writeFileSync(join(guides, 'schedule.json'), JSON.stringify(opts.schedule))
+  }
+  const env: Record<string, string | undefined> = { ...process.env, ...opts.env, WIRE_TAP: tap, LIPSYNC_GUIDES: guides, LIPSYNC_HISTORY: join(home, 'history') }
   for (const k of Object.keys(env)) if (k === 'CLAUDECODE' || k.startsWith('CLAUDE_CODE_')) delete env[k]
   const p = spawn(process.execPath, ['--import', REGISTER, join(BRAIN, 'src', 'main.ts')], { cwd: BRAIN, env, stdio: ['pipe', 'pipe', 'pipe'] })
   alive = p
-  const out: { t: string; [k: string]: unknown }[] = []
+  const out: Out[] = []
   let wake = () => {}
   createInterface({ input: p.stdout! }).on('line', (l) => {
     let m
     try { m = JSON.parse(l) } catch { return }
     // 앱에 조작을 맡기면 꾸민 결과를 곧바로 돌려준다(감독이 화면을 볼 때 등).
-    if (m.t === 'call') p.stdin!.write(JSON.stringify({ t: 'result', id: m.id, text: '됨\n\n[현재 화면]\n' + screen.text }) + '\n')
+    if (m.t === 'call') p.stdin!.write(JSON.stringify({ t: 'result', id: m.id, text: '1. 완료\n\n[현재 화면]\n' + screen.text }) + '\n')
     out.push(m)
     wake()
   })
@@ -53,36 +63,60 @@ async function brain(name: string) {
   const taps = (): Tap[] => {
     try { return readFileSync(tap, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) } catch { return [] }
   }
-  /** 조건이 설 때까지 기다린다. 5초 넘으면 실패로 끝낸다. */
-  async function until(what: string, ok: () => boolean) {
-    const end = Date.now() + 5000
+  /** 조건이 설 때까지 기다린다. 넘으면 실패로 끝낸다. */
+  async function until(what: string, ok: () => boolean, ms = 5000) {
+    const end = Date.now() + ms
     while (!ok()) {
-      if (Date.now() > end) throw new Error(`${name}: ${what} 를 5초 안에 보지 못함. 두뇌 표준 오류 끝: ${errors.slice(-3).join(' / ')}`)
+      if (Date.now() > end) throw new Error(`${name}: ${what} 를 ${ms / 1000}초 안에 보지 못함. 두뇌 표준 오류 끝: ${errors.slice(-3).join(' / ')}`)
       await new Promise<void>((r) => { wake = r; setTimeout(r, 50) })
     }
   }
-  const idles = () => out.filter((m) => m.t === 'idle').length
-  const bodies = () => taps().filter((t) => t.role === 'assistant' && t.text)
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+  const count = (t: string) => out.filter((m) => m.t === t).length
+  // 비서가 받은 글(본문)만. 도구가 돌려준 글은 따로 적혀 있다.
+  const bodies = () => taps().filter((t) => t.role === 'assistant' && t.text && !t.tool)
   let uid = 0
-  /** 말 하나를 넣고 비서가 받을 때까지(쉬게 되면 쉴 때까지) 기다린다. */
-  async function say(text: string, how: { spoken?: boolean; fromApp?: boolean; hold?: boolean } = {}) {
-    const before = { bodies: bodies().length, idles: idles() }
-    const m = { t: 'user', text, screen, fromApp: how.fromApp === true, ...(how.spoken && { spoken: true, uid: ++uid }) }
-    p.stdin!.write(JSON.stringify(m) + '\n')
+  const write = (m: object) => p.stdin!.write(JSON.stringify(m) + '\n')
+  /**
+   * 말 하나를 넣는다. 기본은 비서가 받고 그 차례가 끝날 때까지 기다린다.
+   * hold: 비서가 받기까지만. ignored: 듣는 담당이 무시하기까지. dropped: 비서에게 가지 않고 두뇌가 쉬게 되기까지(0.5초 더 기다려 비서가 받지 않았는지 봄).
+   */
+  async function say(text: string, how: { spoken?: boolean; fromApp?: boolean; halted?: boolean; hold?: boolean; ignored?: boolean; dropped?: boolean; image?: boolean } = {}) {
+    const before = { bodies: bodies().length, idles: count('idle') }
+    const id = how.spoken ? ++uid : undefined
+    write({ t: 'user', text, screen: how.image ? { ...screen, image: 'AAAA' } : screen, fromApp: how.fromApp === true, ...(how.halted && { halted: true }), ...(id !== undefined && { spoken: true, uid: id }) })
+    if (how.ignored) {
+      // 무시함 뒤에 두뇌가 쉬는 것까지 기다린다. 늦게 온 쉼이 다음 말의 차례 끝으로 세어지지 않게.
+      await until(`듣는 담당이 "${text.slice(0, 20)}" 를 무시함`, () => out.some((m) => m.t === 'heard' && m.uid === id && m.heeded === false) && count('idle') > before.idles)
+      return ''
+    }
+    if (how.dropped) {
+      await until(`"${text.slice(0, 20)}" 뒤 두뇌가 쉼`, () => count('idle') > before.idles)
+      await sleep(500)
+      return bodies().length > before.bodies ? bodies().at(-1)!.text! : ''
+    }
     await until(`비서가 "${text.slice(0, 20)}" 를 받음`, () => bodies().length > before.bodies)
-    if (!how.hold) await until(`"${text.slice(0, 20)}" 의 차례가 끝남`, () => idles() > before.idles)
+    if (!how.hold) await until(`"${text.slice(0, 20)}" 의 차례가 끝남`, () => count('idle') > before.idles)
     return bodies().at(-1)!.text!
   }
-  async function interrupt() {
-    const before = idles()
-    p.stdin!.write(JSON.stringify({ t: 'interrupt' }) + '\n')
-    await until('멈춘 차례가 끝남', () => idles() > before)
+  async function interrupt(wait = true) {
+    const before = count('idle')
+    write({ t: 'interrupt' })
+    if (wait) await until('멈춘 차례가 끝남', () => count('idle') > before)
   }
   await until('준비', () => out.some((m) => m.t === 'ready'))
   return {
-    say, interrupt, taps,
+    home, say, interrupt, taps, until, sleep, write, errors,
+    out: () => out,
+    calls: (tool: string) => out.filter((m) => m.t === 'call' && m.name === tool).length,
+    dues: (id: number) => out.filter((m) => m.t === 'due' && m.id === id).map((m) => String(m.text)),
+    toolTexts: (tool: string) => taps().filter((t) => t.tool === tool).map((t) => t.text ?? ''),
     toolText: (tool: string) => taps().filter((t) => t.tool === tool).at(-1)?.text ?? '',
-    roleTexts: (role: string) => taps().filter((t) => t.role === role && t.text).map((t) => t.text!),
+    roleTexts: (role: string) => taps().filter((t) => t.role === role && t.text && !t.tool).map((t) => t.text!),
+    interrupts: () => taps().filter((t) => t.role === 'assistant' && t.interrupt).length,
+    inits: () => taps().filter((t) => t.role === 'assistant' && t.init).length,
+    bodies: () => bodies().length,
+    schedule: (): { id: number }[] => { try { return JSON.parse(readFileSync(join(guides, 'schedule.json'), 'utf8')) } catch { return [] } },
     stop() { p.kill('SIGKILL'); alive = null },
   }
 }
@@ -95,26 +129,36 @@ async function part(name: string, run: () => Promise<void>) {
     checked++
     failed++
     console.log(`실패 | ${name} | 던짐: ${e instanceof Error ? e.message : String(e)}`)
+  } finally {
+    alive?.kill('SIGKILL')
+    alive = null
   }
 }
 
 const began = Date.now()
+
+// ---- 멈춘 사실과 들린 말의 갈래 ----
 
 await part('단추로 멈춘 뒤 마이크로 들린 옆 소리', async () => {
   const b = await brain('단추')
   await b.say('메일 정리해 줘 ⟦대기⟧', { hold: true })
   await b.interrupt()
   const body = await b.say('빨리 잡아.', { spoken: true })
-  check('비서 본문의 할 일 목록에 단추로 멈춘 사실이 있음(main.ts 본문, interrupt 의 단추 사실)', body.includes(BUTTON), body.slice(0, 300))
+  check('비서 본문의 할 일 목록에 단추로 멈춘 사실이 있음(main.ts 본문, interrupt 의 단추 사실)', body.includes(BUTTON), body)
   check('듣는 담당이 가리지 못한 말에 그 덧붙임이 있음(다시 부를 때의 갈래)', body.includes(UNSURE))
   const heard = b.roleTexts('listener').filter((t) => t.includes('[들린 말]'))
   check('듣는 담당이 그 말을 받았음', heard.some((t) => t.includes('빨리 잡아.')))
-  check('듣는 담당이 받은 할 일 목록에는 멈춘 사실이 없음(지금 꼴 그대로)', heard.length > 0 && heard.every((t) => !t.includes('멈춤(') && t.includes('멈춤:')), heard.at(-1)?.slice(0, 300))
+  check('듣는 담당이 받은 할 일 목록에는 멈춘 사실이 없음(지금 꼴 그대로)', heard.length > 0 && heard.every((t) => !t.includes('멈춤(') && t.includes('멈춤:')), heard.at(-1))
   // 계속하는 일을 새로 시작하면 감독이 기준을 정하며 사실 묶음(work.ts facts)을 받는다.
   await b.say('새 일 시작 ⟦keep {"what":"시험으로 꾸민 새 일 하기"}⟧')
   const aim = b.roleTexts('advisor').filter((t) => t.includes('[기준]'))
-  check('감독이 받은 사실 묶음에 단추로 멈춘 사실이 있음(work.ts facts)', aim.some((t) => t.includes(BUTTON)), aim.at(-1)?.slice(0, 300))
-  b.stop()
+  check('감독이 받은 사실 묶음에 단추로 멈춘 사실이 있음(work.ts facts)', aim.some((t) => t.includes(BUTTON)), aim.at(-1))
+})
+
+await part('듣는 담당이 받아들인 말', async () => {
+  const b = await brain('들음')
+  const body = await b.say('⟦들음⟧ 메모 하나 열어 줘', { spoken: true })
+  check('듣는 담당이 받아들인 말에는 받아들였다는 덧붙임만 있음(받아들임의 갈래)', body.includes(HEEDED) && !body.includes(UNSURE), body.split('[현재 화면]')[0]!.slice(-200))
 })
 
 await part('들린 말과 글 칸 말에 따라 비서가 todo 로 멈춤', async () => {
@@ -129,7 +173,6 @@ await part('들린 말과 글 칸 말에 따라 비서가 todo 로 멈춤', asyn
   check('todo 도구가 돌려준 글에 글 칸 말에 따라 멈춘 사실이 있음(글 칸 표시)', typed.includes('멈춤(글 칸에 쓴 말 "표는 잠깐 멈춰'), typed)
   const body = await b.say('지금 뭐 해?')
   check('그다음 비서 본문의 목록에도 두 사실이 있음', body.includes('멈춤(들린 말 "그거 멈춰') && body.includes('멈춤(글 칸에 쓴 말 "표는 잠깐 멈춰'))
-  b.stop()
 })
 
 await part('사용자 말 없이 끝난 앱 차례를 지난 뒤의 멈춤', async () => {
@@ -141,7 +184,162 @@ await part('사용자 말 없이 끝난 앱 차례를 지난 뒤의 멈춤', asy
   const text = b.toolText('todo')
   // 두뇌가 스스로 멈춤으로 적은 것이 아니라(적어 둔 글이 없음) 이 todo 가 살아 있던 일을 멈춘 것이어야 이 판이 뜻이 있다.
   check('앱 차례를 지나 버려진 말로는 사실이 서지 않음(차례가 끝날 때 말을 버림)', text.split('\n')[0] === '[1] 멈춤: 작업', text)
+})
+
+await part('쉬는 중 멈춤 낱말로 todo 멈춤', async () => {
+  const b = await brain('쉬는멈춤')
+  await b.say('보고서 써 줘 ⟦todo {"items":[{"what":"보고서","state":"now"}]}⟧')
+  const body = await b.say('그만해 ⟦todo {"items":[{"id":1,"state":"paused"}]}⟧', { halted: true })
+  check('쉬는 중 멈춤 낱말은 멈춤 대기 없이 바로 비서에게 감(halting 은 도는 차례가 있을 때만)', body.includes('[사용자가 말해서 앱이 조작을 멈췄다]\n그만해'))
+  check('쉬는 중 멈춤 낱말에도 끊기를 부름', b.interrupts() >= 1)
+  const text = b.toolText('todo')
+  check('멈춤 낱말은 들린 말로 적힘(멈춤 낱말의 글 칸 표시)', text.includes('멈춤(들린 말 "그만해'), text)
+})
+
+await part('멈추는 사이 다시 열린 일을 다시 멈춤', async () => {
+  const b = await brain('다시멈춤')
+  await b.say('작업 시작 ⟦todo {"items":[{"what":"작업","state":"now"}]}⟧')
+  await b.say('계속 ⟦대기 todo {"items":[{"id":1,"state":"now"}]}⟧', { hold: true })
+  // 멈춘 뒤 끊기는 중인 차례가 그 일을 다시 연다. 두뇌는 차례 끝(afterTurn)에서 다시 멈추며 단추로 멈춘 사실을 다시 붙여야 한다.
+  await b.interrupt()
+  const body = await b.say('지금 뭐 해?')
+  check('다시 멈춘 일에도 단추로 멈춘 사실이 있음(afterTurn 의 단추 사실)', body.includes(BUTTON), body)
+})
+
+// ---- 정지 뒤 조작을 넘기지 않는 그물 ----
+
+await part('창: 결과 뒤 스스로 도는 차례에서 정지 단추', async () => {
+  const b = await brain('창')
+  await b.say(`첫 일 ⟦창 act ${ACT}⟧`)
+  await b.until('스스로 시작한 차례', () => b.inits() >= 2)
+  await b.interrupt(false)
+  await b.until('그 차례의 act', () => b.toolTexts('act').length >= 1)
+  check('도는 차례가 있으면 답을 기다리는 말이 없어도 끊기를 부름', b.interrupts() >= 1)
+  check('정지 뒤 act 는 앱에 가지 않음', b.calls('act') === 0, `act 요청 ${b.calls('act')}개`)
+  check('비서에게 멈췄다는 사실이 돌아감', b.toolText('act').includes(BLOCKED), b.toolText('act'))
+})
+
+await part('창: 결과 뒤 스스로 도는 차례에서 멈춤 낱말', async () => {
+  const b = await brain('창멈춤')
+  await b.say(`첫 일 ⟦창 act ${ACT}⟧`)
+  await b.until('스스로 시작한 차례', () => b.inits() >= 2)
+  const body = await b.say(`그만해 ⟦act ${ACT}⟧`, { halted: true })
+  check('멈춤 낱말에 끊기를 부름', b.interrupts() >= 1)
+  check('도는 차례가 있으면 멈춤 대기를 거쳐 끊긴 차례 뒤에 넘김(halted 를 앱에 보냄)', b.out().some((m) => m.t === 'halted'))
+  check('끊긴 차례의 act 는 막힘', b.toolTexts('act')[0]?.includes(BLOCKED) === true, b.toolTexts('act')[0])
+  check('멈춤 낱말이 비서에게 넘어감', body.includes('[사용자가 말해서 앱이 조작을 멈췄다]'))
+  check('멈춤 낱말 자체가 그물을 풀어 그 차례의 act 는 앱에 감', b.calls('act') === 1, `act 요청 ${b.calls('act')}개`)
+})
+
+await part('정지 뒤 풀리지 않는 것과 풀리는 것', async () => {
+  const b = await brain('풀기')
+  await b.say('메일 정리해 줘 ⟦대기⟧', { hold: true })
+  await b.interrupt()
+  await b.say('옆 소리 ⟦무시⟧', { spoken: true, ignored: true })
+  await b.say(`[앱 알림] 시험으로 꾸민 앱 소식 ⟦act ${ACT}⟧`, { fromApp: true })
+  check('듣는 담당이 무시한 말과 앱이 보낸 글로는 풀리지 않음(act 막힘)', b.calls('act') === 0 && b.toolText('act').includes(BLOCKED), `act 요청 ${b.calls('act')}개, 돌아온 글: ${b.toolText('act')}`)
+  await b.say('[앱 알림] 시험으로 꾸민 앱 소식 둘 ⟦look {}⟧', { fromApp: true })
+  check('막힌 동안에도 보기(look)는 앱에 감', b.calls('look') === 1, `look 요청 ${b.calls('look')}개`)
+  await b.say(`그거 해 줘 ⟦act ${ACT}⟧`, { spoken: true })
+  check('정지 뒤 받은 말이 비서에게 넘어가면(가리지 못한 말도) 풀려 act 가 앱에 감', b.calls('act') === 1, `act 요청 ${b.calls('act')}개`)
+})
+
+await part('정지 앞에 받아 듣는 담당이 가리는 중인 말', async () => {
+  const b = await brain('판정중')
+  b.write({ t: 'user', text: `그거 열어 ⟦늦게⟧ ⟦act ${ACT}⟧`, screen, fromApp: false, spoken: true, uid: 1 })
+  await b.sleep(100)
+  await b.interrupt(false)
+  await b.until('그 말의 act', () => b.toolTexts('act').length >= 1)
+  check('정지 앞에 받은 말은 정지 뒤 비서에게 넘어가도 풀지 않음(act 막힘)', b.calls('act') === 0 && b.toolText('act').includes(BLOCKED), b.toolText('act'))
+})
+
+await part('정지 앞에 받아 인수인계 동안 미룬 말', async () => {
+  const b = await brain('인수인계', { env: { LIPSYNC_MAX_IMAGES: '1' } })
+  await b.say('화면 봐 줘', { image: true })
+  await b.until('인수인계 부탁', () => b.roleTexts('assistant').some((t) => t.startsWith('[앱 알림] 이 대화가 길어져')))
+  b.write({ t: 'user', text: `그거 해 ⟦act ${ACT}⟧`, screen, fromApp: false })
+  await b.sleep(100)
+  await b.interrupt(false)
+  await b.until('미뤘던 말의 act', () => b.toolTexts('act').length >= 1)
+  check('인수인계 동안 미뤘던 정지 앞 말은 풀지 않음(act 막힘)', b.calls('act') === 0 && b.toolText('act').includes(BLOCKED), b.toolText('act'))
+})
+
+await part('정지 때 돌던 차례의 결과까지 풀기를 미룸', async () => {
+  const b = await brain('미룸')
+  await b.say(`일 해 줘 ⟦대기 act ${ACT}⟧`, { hold: true })
+  b.write({ t: 'interrupt' })
+  await b.say(`새 일 해 줘 ⟦act ${ACT}⟧`)
+  await b.until('두 act', () => b.toolTexts('act').length >= 2)
+  const [old, fresh] = b.toolTexts('act')
+  check('정지 뒤 새 말이 먼저 와도 끊기는 중인 옛 차례의 act 는 막힘', old!.includes(BLOCKED), old)
+  check('옛 차례가 끝난 뒤 새 말의 act 는 앱에 감', !fresh!.includes(BLOCKED) && b.calls('act') === 1, `act 요청 ${b.calls('act')}개`)
+})
+
+// ---- 정지 전에 시각이 된 일정 ----
+
+const entry = (id: number, at: number) => ({ id, what: `시험으로 꾸민 일정 ${id}`, at, repeat: 'none', level: 'normal', allowed: '', made: at - 60_000 })
+
+await part('정지 전 시각 일정: 묶고, 다른 앱 글은 통과, 막힌 동안 다시 알리지 않음, 풀릴 때 사실 줄과 함께 다시 알림', async () => {
+  const b = await brain('묶음', { schedule: [entry(1, Date.now() - 120_000)] })
+  await b.until('일정 알림', () => b.dues(1).length === 1)
+  const first = b.dues(1)[0]!
+  await b.interrupt(false)
+  await b.sleep(200)
+  b.write({ t: 'began', id: 1 })
+  await b.sleep(300)
+  check('막힌 동안 시작한 정지 전 일정은 소모하지 않음(일정 파일에 남음)', b.schedule().some((e) => e.id === 1), JSON.stringify(b.schedule()))
+  await b.say(`[앱 알림] 시험으로 꾸민 다른 소식 ⟦act ${ACT}⟧`, { fromApp: true })
+  check('그 일정 글이 아닌 다른 앱 글은 버리지 않음', b.roleTexts('assistant').some((t) => t.includes('시험으로 꾸민 다른 소식')))
+  check('묶은 일정의 시작으로는 풀리지 않음(act 막힘)', b.calls('act') === 0 && b.toolText('act').includes(BLOCKED), b.toolText('act'))
+  await b.sleep(3500)
+  check('막힌 동안에는 묶은 일정을 다시 알리지 않음', b.dues(1).length === 1, `알림 ${b.dues(1).length}번`)
+  await b.say(`새로 시킬게 ⟦act ${ACT}⟧`)
+  check('정지 뒤 사용자 말로 풀려 act 가 앱에 감', b.calls('act') === 1, `act 요청 ${b.calls('act')}개`)
+  await b.until('묶은 일정을 다시 알림', () => b.dues(1).length === 2, 4500)
+  const again = b.dues(1)[1]!
+  check('다시 알리는 일정 글에 원래 시각과 정지 때문에 미뤄졌다는 사실 줄이 있음', again !== first && again.includes('원래') && again.includes('멈춘 동안'), again)
+  const late = await b.say(first, { fromApp: true, dropped: true })
+  check('풀린 뒤 늦게 온 옛 일정 글은 비서에게 넘기지 않음', late === '' && b.out().filter((m) => m.t === 'idle').length > 0)
+  b.write({ t: 'began', id: 1 })
+  await b.sleep(300)
+  check('다시 알린 일정이 시작되면 소모됨', !b.schedule().some((e) => e.id === 1), JSON.stringify(b.schedule()))
+  const body = await b.say(again, { fromApp: true })
+  check('다시 알린 일정 글은 비서에게 감', body.includes('멈춘 동안'))
+})
+
+await part('정지 전 시각 일정의 글이 막힌 동안 옴', async () => {
+  const b = await brain('묶음글', { schedule: [entry(1, Date.now() - 120_000)] })
+  await b.until('일정 알림', () => b.dues(1).length === 1)
+  await b.interrupt(false)
+  await b.sleep(200)
+  b.write({ t: 'began', id: 1 })
+  await b.sleep(200)
+  const got = await b.say(b.dues(1)[0]!, { fromApp: true, dropped: true })
+  check('묶은 일정의 그 글은 비서에게 넘기지 않고 쉬는 것으로 돌림', got === '')
+})
+
+await part('정지 뒤 시각 일정은 묶지 않음', async () => {
+  const b = await brain('뒤일정', { schedule: [entry(1, Date.now() + 1500)] })
+  await b.interrupt(false)
+  await b.until('일정 알림', () => b.dues(1).length === 1, 5000)
+  b.write({ t: 'began', id: 1 })
+  await b.sleep(300)
+  check('정지 뒤 시각 일정의 시작은 소모됨', !b.schedule().some((e) => e.id === 1), JSON.stringify(b.schedule()))
+  await b.say(`[앱 알림] 시험으로 꾸민 소식 ⟦act ${ACT}⟧`, { fromApp: true })
+  check('정지 뒤 시각 일정의 시작으로 풀려 act 가 앱에 감', b.calls('act') === 1, `act 요청 ${b.calls('act')}개`)
+})
+
+await part('묶인 일정이 있는 채로 두뇌가 다시 뜸', async () => {
+  const b = await brain('다시뜸', { schedule: [entry(1, Date.now() - 120_000)] })
+  await b.until('일정 알림', () => b.dues(1).length === 1)
+  await b.interrupt(false)
+  await b.sleep(200)
+  b.write({ t: 'began', id: 1 })
+  await b.sleep(300)
   b.stop()
+  const c = await brain('다시뜸', { home: b.home })
+  await c.until('새 두뇌의 일정 알림', () => c.dues(1).length === 1)
+  check('새 두뇌가 그 일정을 늦은 일정으로 다시 알림(사실 줄 없음)', !c.dues(1)[0]!.includes('멈춘 동안'), c.dues(1)[0])
 })
 
 console.log(`점검 ${checked}개 가운데 실패 ${failed}개 (${((Date.now() - began) / 1000).toFixed(1)}초)`)

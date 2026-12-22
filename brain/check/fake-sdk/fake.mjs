@@ -1,16 +1,23 @@
 // 꾸민 질의. 역할을 지침 글로 가려, 받은 글을 WIRE_TAP 파일에 한 줄씩(역할, 글) 적고 정해진 대로 답한다.
-// 비서: 사용자의 말 칸에 ⟦대기⟧ 가 있으면 멈추라는 신호(interrupt)가 올 때까지 답하지 않는다. ⟦도구 이름 JSON⟧ 이 있으면 그 맥 도구를 직접 부르고 돌아온 글을 적는다. 그 밖에는 짧은 물음으로 답하고 차례를 마친다.
-// 듣는 담당: 늘 (모름). 감독: 늘 "예". 계획 담당과 그 밖의 역할: 답하지 않는다(받은 글만 적음).
+// 비서: 차례마다 차례 시작 알림(system init)을 먼저 낸다. 이번 말 칸(할 일 목록에 남은 지난 말은 읽지 않음)의 표시대로 움직인다.
+//   ⟦도구 JSON⟧ 그 맥 도구를 직접 부르고 돌아온 글을 적은 뒤 차례를 마친다.
+//   ⟦대기⟧ 멈추라는 신호(interrupt)가 올 때까지 기다렸다가 차례를 마친다. ⟦대기 도구 JSON⟧ 은 신호 뒤 0.3초 있다가 그 도구를 부르고 마친다.
+//   ⟦창 도구 JSON⟧ 이 차례는 곧바로 마치고, 이어서 스스로 새 차례를 시작해(남은 말로 도는 차례를 흉내 냄) 신호가 오거나 1.5초가 지나면 그 도구를 부르고 마친다.
+//   그 밖에는 짧은 물음으로 답하고 차례를 마친다(물음으로 끝내야 남은 할 일 알림이 쌓여 할 일이 저절로 멈추지 않는다).
+//   인수인계 부탁을 받으면 신호가 올 때까지 기다렸다가 글을 쓰고 마친다.
+// 듣는 담당: 들린 말 칸에 ⟦들음⟧ 이면 (들음), ⟦무시⟧ 면 (무시), ⟦늦게⟧ 면 0.4초 뒤 (모름), 그 밖에는 곧바로 (모름).
+// 감독: 늘 "예". 계획 담당과 그 밖의 역할: 답하지 않는다(받은 글만 적음).
+// 멈추라는 신호를 받으면 그 사실도 적는다.
 import { appendFileSync } from 'node:fs'
 
 const FILE = process.env.WIRE_TAP
 const put = (o) => { if (FILE) appendFileSync(FILE, JSON.stringify({ at: Date.now(), ...o }) + '\n') }
-const tools = new Map()
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
-/** 맥 도구의 처리 함수를 이름으로 들고 있는다. 대화를 새로 열 때마다 새로 만들어지므로 마지막 것을 쓴다. */
-export function keepTool(def) {
-  tools.set(def.name, def.handler)
-  return def
+/** 도구 서버마다 그 도구들의 처리 함수를 이름으로 붙여 둔다. 비서는 자기 맥 도구 서버(mac)의 것만 부른다(감독의 look 등과 섞이지 않게). */
+export function keepTools(server, opts) {
+  server.handlers = new Map((opts?.tools ?? []).map((t) => [t.name, t.handler]))
+  return server
 }
 
 function roleOf(system) {
@@ -29,41 +36,70 @@ function saidOf(body) {
 }
 const answer = (text) => ({ type: 'assistant', message: { content: [{ type: 'text', text }] } })
 const result = { type: 'result', subtype: 'success' }
+const init = { type: 'system', subtype: 'init', tools: ['mcp__mac__act'] }
 
 export function fakeQuery({ prompt, options }) {
   const role = roleOf(options?.systemPrompt)
   put({ role, open: true })
   let release = null
+  const hold = () => new Promise((r) => (release = r))
+  async function call(name, json) {
+    const handler = options?.mcpServers?.mac?.handlers?.get(name)
+    const back = handler ? await handler(JSON.parse(json), {}) : { content: [{ type: 'text', text: `도구 ${name} 없음` }] }
+    put({ role, tool: name, text: textOf(back?.content) })
+  }
   async function* run() {
     const source = typeof prompt === 'string' ? [{ message: { content: prompt } }] : prompt
     for await (const m of source) {
       const text = textOf(m?.message?.content)
       put({ role, text })
-      if (role === 'listener') { yield answer('(모름)'); yield result; continue }
-      if (role === 'advisor') { yield answer('예\n시험으로 꾸민 답'); yield result; continue }
-      if (role !== 'assistant') continue
-      const said = saidOf(text)
-      if (said.includes('⟦대기⟧')) {
-        await new Promise((r) => (release = r))
-        release = null
+      if (role === 'listener') {
+        const heard = text.split('[들린 말]\n').at(-1) ?? ''
+        if (heard.includes('⟦늦게⟧')) await sleep(400)
+        yield answer(heard.includes('⟦들음⟧') ? '(들음)' : heard.includes('⟦무시⟧') ? '(무시)' : '(모름)')
         yield result
         continue
       }
-      const call = said.match(/⟦(\w+) ([\s\S]*?)⟧/)
-      if (call) {
-        const handler = tools.get(call[1])
-        const back = handler ? await handler(JSON.parse(call[2]), {}) : { content: [{ type: 'text', text: `도구 ${call[1]} 없음` }] }
-        put({ role, tool: call[1], text: textOf(back?.content) })
+      if (role === 'advisor') { yield answer('예\n시험으로 꾸민 답'); yield result; continue }
+      if (role !== 'assistant') continue
+      put({ role, init: true })
+      yield init
+      if (text.startsWith('[앱 알림] 이 대화가 길어져')) {
+        await hold()
+        yield answer('시험으로 꾸민 인수인계')
+        yield result
+        continue
       }
+      const said = saidOf(text)
+      let d = said.match(/⟦대기(?: (\w+) ([\s\S]*?))?⟧/)
+      if (d) {
+        await hold()
+        if (d[1]) { await sleep(300); await call(d[1], d[2]) }
+        yield result
+        continue
+      }
+      d = said.match(/⟦창 (\w+) ([\s\S]*?)⟧/)
+      if (d) {
+        yield answer('알겠어요. 더 할 것이 있을까요?')
+        yield result
+        put({ role, init: true })
+        yield init
+        await Promise.race([hold(), sleep(1500)])
+        await call(d[1], d[2])
+        yield result
+        continue
+      }
+      d = said.match(/⟦(\w+) ([\s\S]*?)⟧/)
+      if (d) await call(d[1], d[2])
       // 물음으로 끝내 두뇌가 남은 할 일을 이어 시키지 않게 한다(앱 차례가 쌓여 할 일이 저절로 멈추지 않도록).
       yield answer('알겠어요. 더 할 것이 있을까요?')
       yield result
     }
   }
-  // 멈추라는 신호는 기다리던 차례를 끝낸다. 그 밖의 손잡이(모델 목록, 생각 깊이 등)는 빈 값을 돌려준다.
+  // 멈추라는 신호는 기다리던 차례를 풀어 준다. 그 밖의 손잡이(모델 목록, 생각 깊이 등)는 빈 값을 돌려준다.
   return new Proxy(run(), {
     get(t, k) {
-      if (k === 'interrupt') return () => { release?.(); return Promise.resolve() }
+      if (k === 'interrupt') return () => { put({ role, interrupt: true }); release?.(); release = null; return Promise.resolve() }
       if (k === 'close') return () => release?.()
       if (k in t) { const v = t[k]; return typeof v === 'function' ? v.bind(t) : v }
       if (k === 'then') return undefined

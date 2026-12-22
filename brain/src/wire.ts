@@ -1,4 +1,5 @@
 import { constants } from 'node:os'
+import * as brake from './brake.ts'
 import { createInterface } from 'node:readline'
 
 export type AppTool = 'act' | 'look' | 'peek' | 'menus' | 'reflex' | 'watch' | 'unwatch' | 'speak' | 'watch_me' | 'hide' | 'voice'
@@ -95,7 +96,9 @@ type Result = Extract<FromApp, { t: 'result' }>
 const waiting = new Map<number, (r: Result) => void>()
 let nextId = 1
 
+/** 앱에 조작을 맡기는 단 한 곳. 사용자가 멈춘 뒤 막힘이 풀리기 전에는 맥을 바꾸는 조작을 앱에 보내지 않고 멈췄다는 사실을 돌려준다. */
 export function callApp(name: AppTool, args: unknown): Promise<Result> {
+  if (brake.blocks(name)) return Promise.resolve({ t: 'result', id: 0, text: brake.BLOCKED, error: true })
   const id = nextId++
   return new Promise((resolve) => {
     waiting.set(id, resolve)
