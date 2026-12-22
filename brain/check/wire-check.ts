@@ -374,6 +374,19 @@ for (const [how, mark, gone, what] of [
   })
 }
 
+for (const [mark, gone, what] of [['⟦바로잡음⟧', FIXED, '바로잡은 답'], ['⟦판정없음⟧', UNSEEN, '확인 못함']] as const) {
+  await part(`판정 직후 멈춤 낱말로 끊긴 차례의 ${what}`, async () => {
+    const b = await brain('멈춤판정')
+    await b.say(`일 해 줘 ⟦판정대기 act ${ACT}⟧ ${mark}`, { hold: true })
+    await b.until('판정이 끝남', () => b.judged() === 1)
+    await b.say('그만해', { halted: true })
+    const halted = b.out().filter((m) => m.t === 'say').at(-1)
+    check(`멈춤 낱말에 대한 답이 끊긴 차례의 ${what}으로 바뀌거나 그것이 붙어 나가지 않음(결과 처리 맨 앞에서 꺼내 버림)`, b.says(gone) === 0 && halted?.text === PLAIN, `답 ${JSON.stringify(b.out().filter((m) => m.t === 'say'))}`)
+    await b.say('지금 뭐 해?')
+    check(`그다음 조작 없는 차례의 답에도 끊긴 차례의 ${what}이 묻어 나가지 않음`, b.says(gone) === 0 && b.says(PLAIN) === 2, `답 ${JSON.stringify(b.out().filter((m) => m.t === 'say'))}`)
+  })
+}
+
 await part('도는 차례에 단추를 누른 뒤 결과 전에 잊기로 대화를 새로 엶(옛 차례의 결과가 새 대화의 답보다 늦음)', async () => {
   const b = await brain('잊기')
   await b.say('첫 일 ⟦창늦은결과⟧')

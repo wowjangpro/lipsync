@@ -303,8 +303,11 @@ async function read(current: Query) {
         // 차례가 끝났다. 정지 때 돌던 차례였으면 미뤄 둔 그물 풀기를 여기서 한다(멈춤 대기의 말을 넘기기 전에).
         brake.turnEnded()
         // 단추로 끊긴 차례였는지는 여기서 꺼내 곧바로 내린다. 아래에서 답을 내보내기 전에 일찍 빠지는 갈래(인수인계, 멈춤 대기)가 있어, 답 곁에서 내리면 표시가 남아 다음 진짜 답이 버려진다.
+        // 감독이 남긴 바로잡은 답과 확인 못함도 같은 까닭으로 여기서 꺼낸다. 남으면 다음 차례가 판정 없이 끝날 때 그 답에 묻어 나간다.
         const cut = cutByButton
         cutByButton = false
+        const unseen = work.wentUnseen()
+        const better = work.fixedAnswer()
         unanswered = 0
         // 비서가 어느 표시도 쓰지 않고 차례를 마친 말은 가리지 못한 것이다. 받아들인 것으로 세지 않고, 앱이 기다리지 않게 닫아 준다.
         // 차례가 끝날 때까지 가려지지 않은 말은 두 가지다. 비서가 읽고도 표시를 쓰지 않았거나, 차례가 먼저 끝나 아직 읽지 못했거나.
@@ -349,9 +352,7 @@ async function read(current: Query) {
           for (const run of queued) run()
           continue
         }
-        const unseen = work.wentUnseen()
-        const better = work.fixedAnswer()
-        // 단추로 끊긴 차례의 글은 답으로 내보내지 않고 기록에도 남기지 않는다. 바로잡은 답과 확인 못함 덧붙임도 꺼내서 버린다.
+        // 단추로 끊긴 차례의 글은 답으로 내보내지 않고 기록에도 남기지 않는다. 바로잡은 답과 확인 못함 덧붙임도 버린다.
         if (!cut) {
           if (better) held = better
           if (held) say(unseen ? `${held} 다만 결과를 따로 확인하지는 못했습니다.` : held)
