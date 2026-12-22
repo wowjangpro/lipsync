@@ -84,10 +84,12 @@ struct Approval {
 
     /// 물음이 떠 있는 동안 말이 들렸다. 보낼 말이면 실어 보낼 번호를 주고, 보내지 않을 말이면 nil.
     /// 확인된 목소리가 되는 길은 둘뿐이다: 사용자가 글 칸에 넣은 말(typed), 마이크로 들은 말(spoken)의 목소리가 기준과 가까울 때.
-    /// 소리 없이 들어온 말에는 앞 말의 목소리가 붙지 않게, last 는 마이크로 들은 말일 때만 읽는다.
-    mutating func heard(typed: Bool, spoken: Bool, last: () -> Voice.Speaker) -> Ticket? {
+    /// 소리 없이 들어온 말에는 앞 말의 목소리가 붙지 않게, mixed 와 last 는 마이크로 들은 말일 때만 읽는다.
+    /// mixed: 그 말이 한 덩어리 안에서 목소리가 바뀐 것이 분명했는지. 기준과 가까운 조각이 있어 확인된 목소리로 읽혀도, 승인 대답이 누구 것인지 알 수 없어 가릴 수 없음으로 본다.
+    mutating func heard(typed: Bool, spoken: Bool, mixed: () -> Bool, last: () -> Voice.Speaker) -> Ticket? {
         guard open else { return nil }
-        let voice: Voice.Speaker = typed ? .known : spoken ? last() : .unsure
+        var voice: Voice.Speaker = typed ? .known : spoken ? last() : .unsure
+        if spoken, !typed, voice == .known, mixed() { voice = .unsure }
         // 확실히 다른 목소리의 말은 승인으로도 거절로도 받지 않는다.
         if voice == .other { return nil }
         utterance += 1
