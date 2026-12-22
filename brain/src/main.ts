@@ -2,6 +2,7 @@ import { query, type Query, type SDKUserMessage } from '@anthropic-ai/claude-age
 import { HEED, IGNORE, SYSTEM_PROMPT } from './prompt.ts'
 import * as advisor from './advisor.ts'
 import { makeJudge } from './approve.ts'
+import { asideFor, gateAfter, type Gate } from './gate.ts'
 import { index, reflexes } from './guides.ts'
 import * as history from './history.ts'
 import * as listener from './listener.ts'
@@ -84,6 +85,7 @@ function closeTurn(): string {
   const answer = answers.join(' ')
   saids = []
   mixedVoices = []
+  todos.turnEnded()
   answers = []
   if (forgetting) {
     forgetting = false
@@ -109,6 +111,8 @@ const KEEP_MARK = '[앱 알림] 계속하는 일의 다음 차례다.'
 const NUDGE_MARK = '[앱 알림] 끝났다고 표시되지 않은 할 일이 있다.'
 /** 사용자가 정지 단추나 Esc 두 번으로 전부 멈췄다. 사용자가 다시 시킬 때까지 스스로 이어 가지 않는다. */
 let stopped = false
+/** 정지 단추로 멈춘 때. 멈추는 사이 다시 열린 일을 다시 멈출 때 같은 때를 쓴다. */
+let pressedAt = 0
 /** 계속하는 일에서 아무것도 하지 않고 끝난 차례가 몇 번 이어졌는지. */
 let idleTurns = 0
 const keepText = (t: todos.Todo, more: string) =>
@@ -116,7 +120,7 @@ const keepText = (t: todos.Todo, more: string) =>
 function afterTurn(answer: string) {
   if (stopped) {
     // 멈추는 사이 끝나 가던 차례가 일을 다시 열어 놓았을 수 있다. 다시 멈춤으로 적고, 이어서 시키지 않는다.
-    todos.pauseAll('사용자가 멈춤')
+    todos.pauseAll('사용자가 멈춤', todos.byButton(pressedAt))
     nudges = 0
     trouble = false
     return
@@ -420,10 +424,10 @@ let judging = 0
 
 /**
  * gate: 마이크로 들은 말이라 듣는 담당이 먼저 가려야 하면 'ask', 이미 비서에게 한 말로 가렸으면 'heeded',
- * 가리지 않았거나 가리지 못해 비서가 직접 가리면 'none'.
+ * 듣는 담당이 가리지 못했으면 'unsure', 듣는 담당을 거치지 않았으면 'none'. 갈래마다의 뜻은 gate.ts 에 있다.
  * voices: 그 말 안에서 목소리가 바뀌었을 때 앱이 붙인, 어느 부분이 누구 목소리인지 적은 한 줄.
  */
-function onUser(text: string, screen: Screen, fromApp: boolean, follow?: Follow, halted = false, uid?: number, gate: 'ask' | 'heeded' | 'none' = 'none', voices?: string) {
+function onUser(text: string, screen: Screen, fromApp: boolean, follow?: Follow, halted = false, uid?: number, gate: Gate = 'none', voices?: string) {
   // 인수인계를 쓰는 동안 들어온 말은 새 대화에서 받는다.
   if (handing) {
     afterHandoff.push(() => onUser(text, screen, fromApp, follow, halted, uid, gate, voices))
@@ -455,7 +459,7 @@ function onUser(text: string, screen: Screen, fromApp: boolean, follow?: Follow,
         console.error(`들은 말 ${uid}: 받아들임`)
         send({ t: 'heard', uid, heeded: true, ...(heard.voice && { voice: heard.voice }) })
       }
-      onUser(text, screen, fromApp, follow, halted, uid, verdict ? 'heeded' : 'none', voices)
+      onUser(text, screen, fromApp, follow, halted, uid, gateAfter(verdict), voices)
     })
     return
   }
@@ -474,6 +478,8 @@ function onUser(text: string, screen: Screen, fromApp: boolean, follow?: Follow,
   send({ t: 'busy' })
   const during = unanswered > 0 && saids.length > 0
   unanswered++
+  // 멈춘 사실의 근거로 쓸 마지막 사용자 말. 듣는 담당이 무시한 말과 앱이 보낸 글은 여기까지 오지 않거나 넣지 않는다.
+  if (!fromApp) todos.heard(text, gate === 'none' && !halted)
   if (uid !== undefined && !fromApp && gate !== 'heeded') {
     heardOpen.push({ uid, during: during && !halted })
     // 비서가 표시 없이 그 말대로 움직이면 판정이 나가지 않는다. 비서에게 넘어갔다는 것은 먼저 알려, 앱이 들은 말을 보여 줄 수 있게 한다.
@@ -494,12 +500,11 @@ function onUser(text: string, screen: Screen, fromApp: boolean, follow?: Follow,
   const saved = quick ? `[저장해 둔 빠른 규칙. reflex 의 load 로 바로 돌린다]\n${quick}\n\n` : ''
   const done = asides.length ? `[앱이 바로 처리한 명령. 이미 끝났다]\n${asides.join('\n')}\n\n` : ''
   asides = []
-  const todo = todos.text()
+  const todo = todos.text(undefined, true)
   const plan = todo ? `[할 일 목록]\n${todo}\n\n` : ''
   const label = fromApp ? '앱이 보낸 소식' : halted ? '사용자가 말해서 앱이 조작을 멈췄다' : during ? '하던 일 도중에 들어온 사용자의 말' : '사용자의 말'
   // 말이 끊겨 들어왔는지는 사실만 알려 주고 비서가 정한다.
-  // 하던 일 도중의 말은 대꾸 없이 일만 이어 가면 받아들였는지 알 수 없다.
-  const aside = gate === 'heeded' ? '\n(듣는 담당이 당신에게 한 말로 가렸다.)' : during && !fromApp && !halted ? `\n(당신에게 한 말이 아니면 ${IGNORE}, 당신에게 한 말이면 ${HEED} 이라고 먼저 한 번 쓴다. 그러고 나서 하던 일을 잇거나 그 말대로 한다.)` : ''
+  const aside = asideFor(gate, during, fromApp, halted)
   const gap = !fromApp && follow ? `\n(바로 앞에 들은 말: "${follow.before}". 그 말이 끝나고 ${follow.after.toFixed(1)}초 뒤에 이 말이 시작됐다.)` : ''
   // 한 덩어리 안에서 목소리가 바뀌었으면 어느 부분이 누구 목소리인지를 말 바로 아래에 둔다.
   const heardAs = voices && !fromApp ? `\n${voices}` : ''
@@ -596,8 +601,9 @@ listen((m) => {
       return
     case 'interrupt':
       stopped = true
+      pressedAt = Date.now()
       if (unanswered > 0 && saids.length && !todos.pending().length) todos.add(saids.join(' / '), 'now')
-      todos.pauseAll('사용자가 멈춤')
+      todos.pauseAll('사용자가 멈춤', todos.byButton(pressedAt))
       if (unanswered > 0) session.interrupt().catch((e) => console.error('중단 실패:', e))
   }
 })

@@ -20,7 +20,14 @@ export interface Todo {
   aim?: string
   /** keep 상태일 때 사용자가 정한 끝나는 때. */
   until?: number
+  /** 사용자의 정지나 받은 말로 멈추거나 취소된 때와 그 길. 다른 상태로 바뀌면 지운다. */
+  stop?: Stop
+  /** 마지막으로 살아난 차례(열린 일이나 계속하는 일이 된 때). 말과 견줄 순번이다. */
+  opened?: number
 }
+
+/** filled 는 이 멈춤이 비어 있던 적어 둔 글에 채운 글이다. 멈춘 사실과 같은 뜻이라 사실을 넣는 글에서는 빼고 보인다. */
+export interface Stop { at: number; by: string; filled?: string }
 
 const NAMES: Record<State, string> = {
   new: '방금 들어옴', now: '하는 중', later: '차례를 기다림', watch: '끝나기를 기다리는 중',
@@ -31,6 +38,8 @@ const MAX = 30
 
 let items: Todo[] = []
 let lastId = 0
+/** 말이 넘어온 것과 일이 살아난 것의 앞뒤를 가르는 순번. 같은 밀리초에 일어나도 차례가 갈린다. */
+let order = 0
 
 const open = (t: Todo) => t.state === 'new' || t.state === 'now' || t.state === 'later'
 const alive = (t: Todo) => open(t) || t.state === 'watch' || t.state === 'keep'
@@ -43,14 +52,47 @@ function changed() {
 
 export function add(what: string, state: State, extra: Partial<Todo> = {}): Todo {
   const t: Todo = { id: ++lastId, what: what.slice(0, 200), state, note: '', at: Date.now(), ...extra }
+  if (alive(t)) t.opened = ++order
   items.push(t)
   changed()
   return t
 }
 
+/** 비서에게 넘어간 사용자의 말 가운데 마지막 것. 앱이 보낸 글은 넣지 않는다. 멈춘 사실의 근거로만 쓴다. */
+let lastSaid: { text: string; order: number; typed: boolean } | null = null
+/** 이번 차례에 사용자의 말이 넘어왔는지. */
+let saidThisTurn = false
+
+/** 사용자의 말이 비서에게 넘어갔다. typed 는 글 칸에 쓴 말이다. */
+export function heard(text: string, typed: boolean) {
+  lastSaid = { text, order: ++order, typed }
+  saidThisTurn = true
+}
+
+/**
+ * 비서의 차례가 끝났다. 사용자의 말 없이 끝난 차례(앱이 시킨 차례)면 마지막 말을 버린다.
+ * 말이 넘어온 차례가 그 말을 읽기 전에 끝나도 말은 남아, 이어진 차례에서 멈출 때 쓰인다.
+ */
+export function turnEnded() {
+  if (!saidThisTurn) lastSaid = null
+  saidThisTurn = false
+}
+
+/** 정지 단추나 Esc 로 멈춘 사실. */
+export const byButton = (at: number): Stop => ({ at, by: '사용자가 정지 단추나 Esc 로 멈춤' })
+
+const stopping = (s?: State) => s === 'paused' || s === 'cancelled'
+
 export function set(id: number, patch: Partial<Pick<Todo, 'what' | 'asked' | 'state' | 'note' | 'watch' | 'wait' | 'orders' | 'until'>>): Todo {
   const t = items.find((i) => i.id === id)
   if (!t) throw new Error(`할 일 ${id} 이(가) 없다.`)
+  if (patch.state && !stopping(patch.state)) delete t.stop
+  // 살아 있던 일이 멈추거나 취소될 때, 그 일이 마지막으로 살아난 뒤에 넘어온 말이 있으면 그 말에 따라 멈춘 것으로 적는다.
+  // 누구 목소리였는지는 모르므로 받은 말 자체를 적는다.
+  else if (stopping(patch.state) && alive(t) && lastSaid && lastSaid.order > (t.opened ?? 0)) {
+    t.stop = { at: Date.now(), by: `${lastSaid.typed ? '글 칸에 쓴 말' : '들린 말'} "${lastSaid.text.slice(0, 80)}" 에 따라 비서가 ${patch.state === 'cancelled' ? '취소함' : '멈춤'}` }
+  }
+  if (patch.state && !alive(t) && alive({ ...t, state: patch.state })) t.opened = ++order
   Object.assign(t, patch, { at: Date.now() })
   changed()
   return t
@@ -73,8 +115,16 @@ export function watched(watch: number | null, state: State) {
   changed()
 }
 
-export function pauseAll(note: string) {
-  for (const t of items) if (open(t) || t.state === 'keep') Object.assign(t, { state: 'paused', note: t.note || note, at: Date.now() })
+/**
+ * 열린 일과 계속하는 일을 모두 멈춘다. 적어 둔 글이 비어 있으면 note 를 적는 것은 지금과 같다(듣는 담당이 받는 글이 바뀌지 않게).
+ * 사용자가 멈춘 사실을 받으면 그것을 붙이고, 그때 채운 글(앞서 같은 글로 채운 것 포함)을 기억해 사실을 넣는 글에서 같은 뜻이 두 번 보이지 않게 한다.
+ */
+export function pauseAll(note: string, stop?: Stop) {
+  for (const t of items) {
+    if (!open(t) && t.state !== 'keep') continue
+    if (stop) t.stop = t.stop ?? { ...stop, ...((!t.note || t.note === note) && { filled: note }) }
+    Object.assign(t, { state: 'paused', note: t.note || note, at: Date.now() })
+  }
   changed()
 }
 
@@ -83,6 +133,13 @@ export function forgetFinished() {
   changed()
 }
 
-export function text(list = items): string {
-  return list.map((t) => `[${t.id}] ${NAMES[t.state]}: ${t.what}${t.until ? ` (마감 ${new Date(t.until).toLocaleTimeString('sv-SE').slice(0, 5)})` : ''}${t.note ? ` (${t.note})` : ''}${t.asked ? `\n    목표를 정한 사용자의 말: ${t.asked}` : ''}${t.orders?.length ? `\n    목표를 이루는 데 필요하다고 본, 도중에 덧붙인 지시: ${t.orders.join(' / ')}` : ''}${t.aim ? `\n    잘한다는 기준(감독이 정함): ${t.aim}` : ''}`).join('\n')
+function ago(at: number): string {
+  const sec = Math.max(0, Math.round((Date.now() - at) / 1000))
+  return sec < 90 ? `${sec}초` : sec < 90 * 60 ? `${Math.round(sec / 60)}분` : `${Math.round(sec / 3600)}시간`
+}
+const stopText = (t: Todo) => (t.stop && stopping(t.state) ? `(${t.stop.by}, ${ago(t.stop.at)} 전)` : '')
+
+/** stops 가 참이면 멈춘 사실과 지난 시간을 상태 바로 뒤에 넣는다. 듣는 담당에게 가는 글에는 넣지 않는다. */
+export function text(list = items, stops = false): string {
+  return list.map((t) => `[${t.id}] ${NAMES[t.state]}${stops ? stopText(t) : ''}: ${t.what}${t.until ? ` (마감 ${new Date(t.until).toLocaleTimeString('sv-SE').slice(0, 5)})` : ''}${t.note && !(stops && stopText(t) && t.note === t.stop?.filled) ? ` (${t.note})` : ''}${t.asked ? `\n    목표를 정한 사용자의 말: ${t.asked}` : ''}${t.orders?.length ? `\n    목표를 이루는 데 필요하다고 본, 도중에 덧붙인 지시: ${t.orders.join(' / ')}` : ''}${t.aim ? `\n    잘한다는 기준(감독이 정함): ${t.aim}` : ''}`).join('\n')
 }

@@ -393,7 +393,7 @@ export const makeMacServer = () => createSdkMcpServer({
             else throw new Error('새로 적을 일에는 what 이 있어야 한다.')
           }
           work.record(`할 일 목록을 고침: ${items.map((i) => `${i.what ?? i.id} ${i.state}`).join(', ')}`)
-          return todos.text()
+          return todos.text(undefined, true)
         })
       },
     ),

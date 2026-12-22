@@ -140,7 +140,7 @@ export function didAct() {
 export const acted = () => acts > 0
 
 function facts(answer?: string): string {
-  const list = todos.text()
+  const list = todos.text(undefined, true)
   const keeping = todos.keeping()
   const note = notes.read(app)
   return [
