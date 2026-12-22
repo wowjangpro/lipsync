@@ -1,4 +1,4 @@
-// SDK 를 부르는 곳에 감싼 모듈을 준다. 감싼 모듈은 진짜 SDK 를 모두 다시 내보내고 query 와 tool 만 바꾼다.
+// SDK 를 부르는 곳에 감싼 모듈을 준다. 감싼 모듈은 진짜 SDK 를 모두 다시 내보내고 query 와 createSdkMcpServer 만 바꾼다.
 const SDK = '@anthropic-ai/claude-agent-sdk'
 const MARK = 'wire-check-sdk:'
 export async function resolve(specifier, context, next) {
@@ -15,6 +15,6 @@ export async function load(url, context, next) {
   return {
     format: 'module',
     shortCircuit: true,
-    source: `export * from ${real}\nimport { tool as t } from ${real}\nimport { fakeQuery, keepTool } from ${fake}\nexport const query = fakeQuery\nexport const tool = (...a) => keepTool(t(...a))\n`,
+    source: `export * from ${real}\nimport { createSdkMcpServer as c } from ${real}\nimport { fakeQuery, keepTools } from ${fake}\nexport const query = fakeQuery\nexport const createSdkMcpServer = (o) => keepTools(c(o), o)\n`,
   }
 }
