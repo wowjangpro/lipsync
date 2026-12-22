@@ -51,7 +51,7 @@ function wakePlanner() {
   const fresh = seen
   seen = []
   const more = fresh.length ? `\n\n비서가 화면에서 새로 본 것:\n${fresh.map((s) => `- ${s}`).join('\n')}` : ''
-  planner.pass(`[계획]\n${facts()}${more}`, () => app, () => !!todos.keeping()).catch((e) => console.error('계획 담당 오류:', e)).then(() => {
+  planner.pass(`[계획]\n${facts()}${more}`, () => app, () => todos.keeping()?.id).catch((e) => console.error('계획 담당 오류:', e)).then(() => {
     passing = false
     if (!planning || planner.isQuiet()) return
     if (again) {
@@ -65,6 +65,19 @@ export function keepStarted() {
   planner.start(app, true)
   planning = true
   wakePlanner()
+}
+/** 멈춘 계속하는 일을 번호로 다시 열었다. 그 일의 마지막 계획을 이어받을 수 있으면 이어받고, 계획 담당을 곧바로 깨운다. */
+export function keepReopened(id: number) {
+  const took = planner.resume(app, id)
+  console.error(`번호로 다시 연 계속하는 일 ${id}: ${took ? '마지막 계획을 이어받음' : '이어받을 계획 없음'}`)
+  planning = true
+  wakePlanner()
+}
+/** 첫 계획 전에 누르는 규칙을 돌려보낸다. 돌려보냄이 알리는 대로 계획 담당이 지금 살피게 깨우고, 일지 파일의 사실을 돌려준다. 조작 수와 감독이 볼 조작 수는 올리지 않는다. */
+export function returnedFirst(): string {
+  planning = true
+  wakePlanner()
+  return planner.savedFacts(app)
 }
 /** 차례가 끝났다. 계획 담당도 쉰다. */
 export function rest() {
