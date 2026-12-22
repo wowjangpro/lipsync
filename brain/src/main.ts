@@ -375,6 +375,9 @@ async function read(current: Query) {
   } catch (e) {
     if (current !== session) return
     cutByButton = false
+    // 끝내기 훅이 판정을 마친 뒤 오류로 끝났으면 감독이 남긴 바로잡은 답과 확인 못함이 남는다. 다음 진짜 답에 묻어 나가지 않게 꺼내 버린다.
+    work.wentUnseen()
+    work.fixedAnswer()
     const message = e instanceof Error ? e.message : String(e)
     send({ t: 'error', message, auth: /auth|401|token/i.test(message) })
     work.rest()

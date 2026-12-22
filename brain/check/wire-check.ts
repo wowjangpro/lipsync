@@ -387,6 +387,17 @@ for (const [mark, gone, what] of [['⟦바로잡음⟧', FIXED, '바로잡은 �
   })
 }
 
+for (const [mark, gone, what] of [['⟦바로잡음⟧', FIXED, '바로잡은 답'], ['⟦판정없음⟧', UNSEEN, '확인 못함']] as const) {
+  await part(`판정 뒤 CLI 오류로 끝난 차례의 ${what}`, async () => {
+    const b = await brain('판정오류')
+    await b.say(`일 해 줘 ⟦판정오류 act ${ACT}⟧ ${mark}`)
+    check('판정 뒤 오류로 끝난 차례는 오류를 앱에 알림(꾸민 오류가 이어졌는지)', b.judged() === 1 && b.out().some((m) => m.t === 'error'), `판정 ${b.judged()}번`)
+    await b.say('지금 뭐 해?')
+    const last = b.out().filter((m) => m.t === 'say').at(-1)
+    check(`오류로 끝난 차례의 ${what}이 새 대화의 첫 답에 묻어 나가지 않음(오류 처리에서도 꺼내 버림)`, b.says(gone) === 0 && last?.text === PLAIN, `답 ${JSON.stringify(b.out().filter((m) => m.t === 'say'))}`)
+  })
+}
+
 await part('도는 차례에 단추를 누른 뒤 결과 전에 잊기로 대화를 새로 엶(옛 차례의 결과가 새 대화의 답보다 늦음)', async () => {
   const b = await brain('잊기')
   await b.say('첫 일 ⟦창늦은결과⟧')
