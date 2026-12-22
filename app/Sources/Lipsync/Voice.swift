@@ -40,7 +40,11 @@ final class Voice {
     /// 한 덩어리에서 따로 재는 조각의 수. 넘으면 앞의 것들은 묶어서 한 번에 잰다.
     private static let most = 4
 
-    private var state = (try? JSONDecoder().decode(State.self, from: Data(contentsOf: Voice.file))) ?? State()
+    private var state: State
+    /// reading 이 거짓이면 voice.json 을 읽지 않고 빈 상태로 시작한다(점검 전용).
+    init(reading: Bool = true) {
+        state = reading ? (try? JSONDecoder().decode(State.self, from: Data(contentsOf: Voice.file))) ?? State() : State()
+    }
     private var diarizer: DiarizerManager?
     /// 방금 들은 말이 속한 목소리.
     private var pending: Int?
@@ -63,6 +67,8 @@ final class Voice {
     private typealias Aside = (long: [[Float]], lead: (print: [Float], seconds: Double), short: [[Float]])
     /// 방금 들은 말에 짧은 조각이 끼어 있었으면 그 조각들. 쉬는 중의 말에서만 있다.
     private var heardAside: Aside?
+    /// 점검 손잡이(checkHeard)가 세운다. 모델 없이 승인 확인 자리를 돌게 한다. 제품 길에서는 늘 거짓이다.
+    private var pretendModel = false
     /// 방금 verdict 가 짧은 조각을 재느라 특징을 뽑은 횟수와 든 시간(점검용).
     private(set) var verdictTally: (parts: Int, ms: Double) = (0, 0)
     /// 짧은 말로 시작된 일에서, 일을 시작한 목소리의 약한 특징과 그것에 쓰는 한계. 긴 말은 씨앗과 가까울 때만 기준이 된다. 파일로 남기지 않는다.
@@ -499,7 +505,7 @@ final class Voice {
     /// 그때 heardPrint 는 기준 목소리 조각이나 덩어리 전체의 특징이라, 그것만 견주면 옆 사람의 대답이 붙은 말도 기준과 가깝게 나온다. 기준과 멀게 나온 말은 그대로 other 다.
     /// pieces 가 거짓이면 조각 확인(heardUnconfirmed)을 보지 않는다. 점검이 이 확인 전의 답과 견주는 데만 쓴다.
     func lastSpeaker(pieces: Bool = true) -> Speaker {
-        guard state.mode != "off", diarizer != nil, let print = heardPrint, let base = answerBase else { return .unsure }
+        guard state.mode != "off", diarizer != nil || pretendModel, let print = heardPrint, let base = answerBase else { return .unsure }
         return Self.speaker(Self.distance(base, print), mixed: heardMixed, unconfirmed: pieces && heardUnconfirmed)
     }
 
@@ -507,28 +513,39 @@ final class Voice {
     /// 덩어리 전체가 기준과 가까워도 잰다. 끝에 붙은 옆 사람의 짧은 대답은 전체 거리에 드러나지 않는다. 짧은 조각은 특징을 뽑지 않고 바로 모름으로 친다.
     /// 아무것도 바꾸지 않는다(무리, 주인 목소리, 일을 시킨 목소리, heardPrint 그대로). lastSpeaker 가 known 일 수 없는 말(섞였다고 섰음, 기준이 없음, 덩어리가 기준과 멂)은 재지 않는다.
     private func confirm(_ samples: [Float], pieces: [Ears.Piece], with diarizer: DiarizerManager) {
-        guard pieces.count > 1, !heardMixed, let print = heardPrint, let base = answerBase, Self.speaker(Self.distance(base, print), mixed: false, unconfirmed: false) == .known else { return }
+        guard pieces.count > 1, let base = confirmBase() else { return }
+        let clips = pieces.map { Self.voiced(samples[max(0, $0.from)..<min(max(0, $0.to), samples.count)]) }
+        measure(base, clips.map { Double($0.count) / 16000 }) { i in (try? diarizer.extractSpeakerEmbedding(from: clips[i])).flatMap { diarizer.validateEmbedding($0) ? $0 : nil } }
+    }
+
+    /// confirm 이 조각을 잴 말이면 그 기준. 섞였다고 서지 않았고, 기준이 있고, 덩어리 전체가 기준으로 확인되는 말이다.
+    private func confirmBase() -> [Float]? {
+        guard !heardMixed, let print = heardPrint, let base = answerBase, Self.speaker(Self.distance(base, print), mixed: false, unconfirmed: false) == .known else { return nil }
+        return base
+    }
+
+    /// confirm 의 잼. 조각마다의 말소리 길이(초)와 그 조각의 특징을 뽑는 함수를 받는다. 점검 손잡이도 이 길을 그대로 탄다.
+    private func measure(_ base: [Float], _ lengths: [Double], print extract: (Int) -> [Float]?) {
         let began = Date()
         defer { heardTally.ask = Date().timeIntervalSince(began) * 1000 }
-        let clips = pieces.map { Self.voiced(samples[max(0, $0.from)..<min(max(0, $0.to), samples.count)]) }
         var told: [String] = []
         func doubt(_ i: Int, _ why: String) {
             heardUnconfirmed = true
-            told.append(String(format: "%@ (%.1f초)", why, Double(clips[i].count) / 16000))
+            told.append(String(format: "%@ (%.1f초)", why, lengths[i]))
         }
         // 짧은 조각이 있으면 특징을 뽑을 것도 없이 모름이다.
-        for i in clips.indices where Double(clips[i].count) / 16000 < Self.shortest { doubt(i, "짧아서 누구 목소리인지 모름") }
+        for i in lengths.indices where lengths[i] < Self.shortest { doubt(i, "짧아서 누구 목소리인지 모름") }
         if !heardUnconfirmed {
-            for i in clips.indices {
-                let seconds = Double(clips[i].count) / 16000
-                guard let p = (try? diarizer.extractSpeakerEmbedding(from: clips[i])).flatMap({ diarizer.validateEmbedding($0) ? $0 : nil }) else { doubt(i, "누구 목소리인지 가리지 못함"); break }
+            for i in lengths.indices {
+                let seconds = lengths[i]
+                guard let p = extract(i) else { doubt(i, "누구 목소리인지 가리지 못함"); break }
                 let d = Self.distance(base, p)
                 // 한 사람의 긴 말은 기준과 훨씬 가깝게 나온다. 긴 조각이 어중간하게 가까우면 그 안에 다른 목소리가 섞였을 수 있다.
                 if Self.doubts(d, seconds: seconds) { doubt(i, String(format: "기준 목소리로 재지 못함 %.2f", d)); break }
                 told.append(String(format: "기준 목소리 %.2f (%.1f초)", d, seconds))
             }
         }
-        onLog("승인을 기다리는 중의 조각 \(pieces.count)개: " + told.joined(separator: " / ") + (heardUnconfirmed ? ". 승인 대답이 누구 것인지 알 수 없음" : ""))
+        onLog("승인을 기다리는 중의 조각 \(lengths.count)개: " + told.joined(separator: " / ") + (heardUnconfirmed ? ". 승인 대답이 누구 것인지 알 수 없음" : ""))
     }
 
     // MARK: - 직접 등록
@@ -760,6 +777,18 @@ extension Voice {
     /// 분석 도구의 "지금 방식" 이 재는 문의 한계(미리 가리기의 주인 갈래도 같은 값).
     static var benchLimit: Float { gate }
     static var benchShortest: Double { shortest }
+
+    /// 점검 전용(--approve-check). 주인이 정해진 상태와 방금 들은 말의 특징을 넣는다. 모델 없이 돌도록 모델이 있는 것으로 친다.
+    /// pieces 를 주면 승인을 기다리는 중에 들린 조각들로 보고 confirm 의 잼을 그대로 탄다(조각마다 2초). 제품 길은 이것을 부르지 않는다.
+    func checkHeard(owner: [Float], heard: [Float], pieces: [[Float]] = []) {
+        pretendModel = true
+        state.mode = "locked"
+        state.owner = owner
+        heardPrint = heard
+        heardMixed = false
+        heardUnconfirmed = false
+        if pieces.count > 1, let base = confirmBase() { measure(base, pieces.map { _ in 2 }) { pieces[$0] } }
+    }
 
     /// 자리마다 한계를 거리 값만으로 본다(--self-check, 모델 없이). 문과 미리 가리기의 주인 갈래만 0.51 이고 나머지는 0.45 그대로인지.
     static func limitCheck() -> (count: Int, failed: [String]) {
