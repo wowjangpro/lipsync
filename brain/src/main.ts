@@ -114,6 +114,8 @@ const NUDGE_MARK = '[앱 알림] 끝났다고 표시되지 않은 할 일이 있
 let stopped = false
 /** 정지 단추로 멈춘 때. 멈추는 사이 다시 열린 일을 다시 멈출 때 같은 때를 쓴다. */
 let pressedAt = 0
+/** 도는 차례가 정지 단추로 끊겼다. 그 차례의 결과에서 쥔 글과 바로잡은 답을 내보내지 않는다(사용자가 끊어 끝나지 않은 일을 답한 것처럼 전하지 않게). */
+let cutByButton = false
 /** 계속하는 일에서 아무것도 하지 않고 끝난 차례가 몇 번 이어졌는지. */
 let idleTurns = 0
 const keepText = (t: todos.Todo, more: string) =>
@@ -300,6 +302,9 @@ async function read(current: Query) {
       } else if (m.type === 'result') {
         // 차례가 끝났다. 정지 때 돌던 차례였으면 미뤄 둔 그물 풀기를 여기서 한다(멈춤 대기의 말을 넘기기 전에).
         brake.turnEnded()
+        // 단추로 끊긴 차례였는지는 여기서 꺼내 곧바로 내린다. 아래에서 답을 내보내기 전에 일찍 빠지는 갈래(인수인계, 멈춤 대기)가 있어, 답 곁에서 내리면 표시가 남아 다음 진짜 답이 버려진다.
+        const cut = cutByButton
+        cutByButton = false
         unanswered = 0
         // 비서가 어느 표시도 쓰지 않고 차례를 마친 말은 가리지 못한 것이다. 받아들인 것으로 세지 않고, 앱이 기다리지 않게 닫아 준다.
         // 차례가 끝날 때까지 가려지지 않은 말은 두 가지다. 비서가 읽고도 표시를 쓰지 않았거나, 차례가 먼저 끝나 아직 읽지 못했거나.
@@ -346,15 +351,18 @@ async function read(current: Query) {
         }
         const unseen = work.wentUnseen()
         const better = work.fixedAnswer()
-        if (better) held = better
-        if (held) say(unseen ? `${held} 다만 결과를 따로 확인하지는 못했습니다.` : held)
+        // 단추로 끊긴 차례의 글은 답으로 내보내지 않고 기록에도 남기지 않는다. 바로잡은 답과 확인 못함 덧붙임도 꺼내서 버린다.
+        if (!cut) {
+          if (better) held = better
+          if (held) say(unseen ? `${held} 다만 결과를 따로 확인하지는 못했습니다.` : held)
+        }
         held = ''
         const answer = closeTurn()
-        // 한도에 닿아 끊겼을 때도 어디까지 했는지는 모델이 사실대로 말한다.
+        // 한도에 닿아 끊겼을 때도 어디까지 했는지는 모델이 사실대로 말한다. 단추로 끊긴 차례면 마무리 말도 그 말을 쓰게 하는 감독 부름도 하지 않는다.
         // 계속하는 일은 한도에 닿아도 끊지 않는다. 일지가 이어 주므로 대화만 새로 바꿔 계속한다.
         if (m.subtype === 'error_max_turns') {
           if (todos.keeping()) renewSoon = true
-          else send({ t: 'say', text: (await work.wrapUp()) || '너무 오래 걸려서 여기서 멈췄습니다.' })
+          else if (!cut) send({ t: 'say', text: (await work.wrapUp()) || '너무 오래 걸려서 여기서 멈췄습니다.' })
         }
         work.rest()
         send({ t: 'idle' })
@@ -365,6 +373,7 @@ async function read(current: Query) {
     }
   } catch (e) {
     if (current !== session) return
+    cutByButton = false
     const message = e instanceof Error ? e.message : String(e)
     send({ t: 'error', message, auth: /auth|401|token/i.test(message) })
     work.rest()
@@ -409,6 +418,7 @@ function askHandoff() {
 function renew() {
   // 대화를 새로 열면 도는 차례는 없다. 오류로 끝난 차례(read 의 오류 처리가 끝에 여기로 옴)도 이것으로 끝난 것으로 친다.
   brake.turnEnded()
+  cutByButton = false
   const old = inbox
   renewSoon = false
   carryOver = pastText()
@@ -642,7 +652,11 @@ listen((m) => {
       if (unanswered > 0 && saids.length && !todos.pending().length) todos.add(saids.join(' / '), 'now')
       todos.pauseAll('사용자가 멈춤', todos.byButton(pressedAt))
       // 답을 기다리는 말이 없어도 결과 뒤 남은 말로 도는 차례가 있을 수 있어 늘 끊는다. 앱에 조작을 넘기지 않는 그물을 세운다.
-      brake.stop(pressedAt, brake.stamp(), unanswered > 0 || brake.running())
+      // 도는 차례가 있을 때만 끊긴 차례로 표시한다. 없을 때 세우면 다음 진짜 차례의 답이 버려진다.
+      // 말을 넘겼는데 차례 시작 알림이 아직 오지 않은 틈에도 그 말의 결과는 반드시 오므로 답을 기다리는 말 수도 함께 본다(그물과 같은 조건).
+      const busy = unanswered > 0 || brake.running()
+      if (busy) cutByButton = true
+      brake.stop(pressedAt, brake.stamp(), busy)
       session.interrupt().catch((e) => console.error('중단 실패:', e))
   }
 })

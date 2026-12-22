@@ -3,6 +3,8 @@
 //   ⟦도구 JSON⟧ 그 맥 도구를 직접 부르고 돌아온 글을 적은 뒤 차례를 마친다.
 //   ⟦대기⟧ 멈추라는 신호(interrupt)가 올 때까지 기다렸다가 차례를 마친다. ⟦대기 도구 JSON⟧ 은 신호 뒤 0.3초 있다가 그 도구를 부르고 마친다.
 //   ⟦대기오류⟧ 신호가 올 때까지 기다렸다가 결과 없이 오류로 끝난다(CLI 오류를 흉내 냄).
+//   ⟦글대기⟧ 글을 쓴 뒤 신호를 기다리고, 신호 뒤 0.3초 있다가 마친다. ⟦한도대기⟧ 는 같되 주고받기 한도에 닿은 결과로 마친다.
+//   ⟦늦은시작⟧ 차례 시작 알림을 내기 전에 신호를 기다린다(말을 넘겼는데 차례 시작 알림이 아직 안 온 틈). 신호 뒤 알림과 글을 내고 마친다.
 //   ⟦창 도구 JSON⟧ 이 차례는 곧바로 마치고, 이어서 스스로 새 차례를 시작해(남은 말로 도는 차례를 흉내 냄) 신호가 오거나 1.5초가 지나면 그 도구를 부르고 마친다.
 //   그 밖에는 짧은 물음으로 답하고 차례를 마친다(물음으로 끝내야 남은 할 일 알림이 쌓여 할 일이 저절로 멈추지 않는다).
 //   인수인계 부탁을 받으면 신호가 올 때까지 기다렸다가 글을 쓰고 마친다.
@@ -63,6 +65,14 @@ export function fakeQuery({ prompt, options }) {
       }
       if (role === 'advisor') { yield answer('예\n시험으로 꾸민 답'); yield result; continue }
       if (role !== 'assistant') continue
+      if (saidOf(text).includes('⟦늦은시작⟧')) {
+        await hold()
+        put({ role, init: true })
+        yield init
+        yield answer('시험으로 꾸민 늦게 시작한 차례의 글')
+        yield result
+        continue
+      }
       put({ role, init: true })
       yield init
       if (text.startsWith('[앱 알림] 이 대화가 길어져')) {
@@ -72,6 +82,13 @@ export function fakeQuery({ prompt, options }) {
         continue
       }
       const said = saidOf(text)
+      if (said.includes('⟦글대기⟧') || said.includes('⟦한도대기⟧')) {
+        yield answer('시험으로 꾸민 끊긴 차례의 글')
+        await hold()
+        await sleep(300)
+        yield said.includes('⟦한도대기⟧') ? { ...result, subtype: 'error_max_turns' } : result
+        continue
+      }
       if (said.includes('⟦대기오류⟧')) {
         await hold()
         throw new Error('시험으로 꾸민 CLI 오류')
