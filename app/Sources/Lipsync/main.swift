@@ -275,6 +275,8 @@ if let path = value("--transcribe") {
                              (.guide(first: false), "답 없음, 비서에게 넘김 아니오, 안내 있음, 소리로 읽음 아니오, 기록 있음")] {
             check(show(step), values(step), want)
         }
+        // 문(0.51)과 승인 확인(0.45) 사이의 거리로 말한 주인의 대답은 문은 지나도 승인 대답으로 보내지 않는다.
+        check("승인을 기다리는 중 기준과 0.48 인 말", "\(Voice.ownerTakes(0.48) ? "문을 지남" : "문에서 버림"), \(outcome(Voice.speaker(0.48, mixed: false, unconfirmed: false), true))", "문을 지남, 보내지 않음")
         print("== 승인 살림 (값만 넣음)")
         for (voice, want) in [(Voice.Speaker.known, ["승인함", "거절함", "그대로 둠"]), (.unsure, ["안내하며 그대로 둠(처음)", "거절함", "그대로 둠"]), (.other, ["보내지 않음", "보내지 않음", "보내지 않음"])] {
             for (ok, w) in zip([true, false, nil] as [Bool?], want) { check("\(Approval.name(voice)) 의 말에 감독이 \(word(ok))", outcome(voice, ok), w) }
