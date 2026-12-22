@@ -61,7 +61,12 @@ async function brain(name: string, opts: { home?: string; schedule?: object[]; e
     let m
     try { m = JSON.parse(l) } catch { return }
     // 앱에 조작을 맡기면 꾸민 결과를 곧바로 돌려준다(감독이 화면을 볼 때 등).
-    if (m.t === 'call') p.stdin!.write(JSON.stringify({ t: 'result', id: m.id, text: '1. 완료\n\n[현재 화면]\n' + screen.text }) + '\n')
+    // 조작 인자에 "slow" 가 있으면 0.6초 뒤에 돌려준다(앱이 조작하는 동안 정지가 오는 틈).
+    if (m.t === 'call') {
+      const reply = () => p.stdin!.write(JSON.stringify({ t: 'result', id: m.id, text: '1. 완료\n\n[현재 화면]\n' + screen.text }) + '\n')
+      if (JSON.stringify(m.args ?? '').includes('slow')) setTimeout(reply, 600)
+      else reply()
+    }
     out.push(m)
     wake()
   })
@@ -451,6 +456,15 @@ await part('막힌 act 가 넘긴 본 것은 계획 담당을 깨우지 않고 �
   check('막힌 act 의 본 것은 버리지 않고 다음 살피기 글에 실림', plans(b) === 2 && next.includes('비서가 화면에서 새로 본 것') && next.includes('시험으로 꾸민 본 것'), next.slice(-300))
 })
 
+await part('앱이 조작하는 동안 정지가 와도 그 조작은 셈(막힘은 앱에 보내기 전에 읽음)', async () => {
+  const b = await brain('조작중정지')
+  const SLOW = '{"steps":[{"action":"key","key":"slow"}],"risky":""}'
+  await b.say(`일 해 줘 ⟦판정 act ${SLOW}⟧`, { hold: true })
+  await b.until('앱에 간 act', () => b.calls('act') === 1)
+  await b.interrupt()
+  check('앱에 간 뒤 정지가 온 act 는 조작으로 셈(감독의 판정이 돎)', judges(b) === 1, `판정 ${judges(b)}번`)
+})
+
 await part('막힌 reflex 는 돌려보내지 않고 조작으로 세지 않음, 풀린 뒤의 reflex 는 셈', async () => {
   const b = await brain('막힌반사')
   b.write({ t: 'interrupt' })
@@ -511,10 +525,26 @@ await part('번호로 다시 연 일은 같은 항목·같은 두뇌·준비 중
   await b.say('계속해 ⟦keep {"id":1}⟧')
   await b.sleep(400)
   const inherited = lastJournal(b)
+  const woke = b.roleTexts('planner').filter((t) => /^\[계획\]$/m.test(t)).at(-1) ?? ''
   check('다시 연 뒤 계획 담당을 곧바로 깨움', plans(b) === before + 1, `살피기 ${before} → ${plans(b)}`)
+  check('그 첫 살피기 글의 할 일 목록에 다시 연 항목이 계속하는 중으로 실림(목록을 고친 뒤에 깨움)', woke.includes('[1] 멈출 때까지 계속하는 중') && !woke.includes('[1] 멈춤'), woke.split('할 일 목록:').at(-1)?.slice(0, 200))
   check('이어받은 일지: 지난 것과 다음에 할 것이 있고 그때의 지금 할 것은 지난 것에 한 줄로 붙음', inherited.includes('시험으로 한 것') && /하려다 남긴 것\) 시험으로 할 것/.test(inherited) && inherited.includes('시험으로 나중에 할 것') && !/지금 할 것:/.test(inherited), inherited)
   await b.say(`눌러 ⟦reflex ${PRESS}⟧`)
   check('다시 연 일에서 첫 누르는 규칙은 돌려보내지 않고 돎(begin 이 세운 첫 계획 기다림을 내림)', b.calls('reflex') === 2 && !b.toolText('reflex').includes(RETURNED), b.toolText('reflex'))
+})
+
+await part('다른 계속하는 일이 도는 중 다시 열면 앞 일을 보던 늦은 계획이 이어받은 일지를 덮지 못함(판 올림)', async () => {
+  const b = await brain('늦은계획')
+  await keptWithPlan(b, '시험으로 꾸민 일 하기')
+  await idleStop(b)
+  // 다른 계속하는 일을 새로 만들고, 그 일을 보는 계획 담당이 2초 뒤에야 계획을 적게 한다. 그 사이 앞 일을 번호로 다시 연다.
+  await b.say(`새 일 ${KEEP('시험으로 꾸민 다른 일 하기')} ⟦계획느림 {"done":["다른 일에서 한 것"],"now":["다른 일에서 할 것"],"again_sec":600}⟧`)
+  const before = planned(b)
+  await b.say('앞의 일 계속해 ⟦keep {"id":1}⟧')
+  await b.until('늦은 계획', () => planned(b) > before, 4000)
+  const late = b.taps().filter((t) => t.role === 'planner' && t.tool === 'plan').at(-1)?.text ?? ''
+  check('앞 일을 보던 늦은 계획은 적히지 않음', late.includes('그 사이 일이 바뀌었다'), late)
+  check('일지 파일도 이어받은 일의 것으로 남음', JSON.stringify(journalOf(b)?.done ?? []).includes('시험으로 한 것'), JSON.stringify(journalOf(b)))
 })
 
 await part('다시 여는 차례에 앞서 계획 담당이 계획할 것 없음을 적었어도 이어받은 뒤 깨움(quiet 버림)', async () => {
@@ -591,7 +621,9 @@ await part('목표를 이룬 끝내기는 사실을 실은 한 물음을 거쳐 
   await b.say(`400점 넘을 때까지 해 줘 ${GOAL}`)
   await b.sleep(1100)
   await b.say('⟦todo {"items":[{"id":1,"state":"done","note":"목표 달성: 460점"}]}⟧ ⟦뜻목표⟧')
-  const q = asks(b).at(-1) ?? ''
+  // 사실 묶음의 할 일 목록에도 목표를 정한 말이 실리므로, 물음 글(맨 끝의 물음 부분)만 본다.
+  const whole = asks(b).at(-1) ?? ''
+  const q = whole.slice(whole.lastIndexOf('비서가 계속하는 일 ['))
   check('done 이어도 확인을 건너뛰지 않고 물음이 한 번 감', asks(b).length === 1, `물음 ${asks(b).length}번`)
   check('물음이 "그만두라고 했는가, 또는 목표가 이루어졌는가" 를 물음', q.includes('사용자가 이 일 전체를 그만두라고 했는가, 또는 이 일의 목표가 이루어졌는가?') && q.includes('하는 방법이나 순서, 대상을 바꾸라는 뜻이면 아니오다.'), q.slice(-500))
   check('물음에 적으려는 상태, 목표를 정한 사용자의 말이 있음', q.includes('적으려는 상태: 완료') && q.includes('목표를 정한 사용자의 말: 400점 넘을 때까지 해 줘'), q.slice(-500))
@@ -616,6 +648,14 @@ await part('감독이 답하지 못하면 끝내게 둠(지금과 같음)', asyn
   check('답이 없으면 두 번 묻고 끝냄', asks(b).length === 2 && b.toolText('todo').includes('[1] 멈춤'), `물음 ${asks(b).length}번, ${b.toolText('todo')}`)
 })
 
+await part('그 번호로 끝내며 번호 없는 완료도 함께 적으면 사실 줄이 없음', async () => {
+  const b = await brain('함께끝냄')
+  await b.say(`400점 넘을 때까지 해 줘 ${GOAL}`)
+  await b.say('⟦todo {"items":[{"id":1,"state":"done","note":"목표 달성: 460점"},{"what":"시험으로 끝낸 일","state":"done"}]}⟧ ⟦뜻목표⟧')
+  const text = b.toolText('todo')
+  check('계속하는 일이 닫혔으면 "아직 계속하는 중" 줄을 내지 않음', text.includes('[1] 완료') && !text.includes('아직 계속하는 중이다'), text)
+})
+
 await part('계속하는 일이 도는 중 번호 없는 새 항목을 끝냄으로 적으면 사실 줄', async () => {
   const b = await brain('번호없이')
   await b.say(`400점 넘을 때까지 해 줘 ${GOAL}`)
@@ -623,6 +663,10 @@ await part('계속하는 일이 도는 중 번호 없는 새 항목을 끝냄으
   const text = b.toolText('todo')
   check('도구 결과에 그 계속하는 일의 번호와 아직 계속하는 중이라는 사실, 그 번호로 적는다는 사실', text.includes("계속하는 일 [1] '시험으로 400점 넘기' 은 아직 계속하는 중이다. 그 일을 끝내려면 그 번호로 적는다."), text)
   check('번호 없는 항목에는 끝내기 물음을 하지 않음(지금과 같음)', asks(b).length === 0, `물음 ${asks(b).length}번`)
+  for (const state of ['paused', 'cancelled']) {
+    await b.say(`⟦todo {"items":[{"what":"시험으로 ${state} 한 일","state":"${state}"}]}⟧`)
+    check(`번호 없는 새 항목을 ${state} 로 적어도 사실 줄`, b.toolText('todo').includes("계속하는 일 [1] '시험으로 400점 넘기' 은 아직 계속하는 중이다."), b.toolText('todo'))
+  }
   await b.say('⟦todo {"items":[{"what":"시험으로 나중에 할 일","state":"later"}]}⟧')
   check('끝냄이 아닌 새 항목에는 그 줄이 없음', !b.toolText('todo').includes('아직 계속하는 중이다'), b.toolText('todo'))
 })

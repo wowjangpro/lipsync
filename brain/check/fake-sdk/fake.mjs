@@ -14,7 +14,7 @@
 // 듣는 담당: 들린 말 칸에 ⟦들음⟧ 이면 (들음), ⟦무시⟧ 면 (무시), ⟦늦게⟧ 면 0.4초 뒤 (모름), 그 밖에는 곧바로 (모름).
 // 감독: 늘 "예". 다만 판정([판정])에서 사용자의 말에 ⟦바로잡음⟧ 이 있으면 바로잡은 답을 붙여 통과시키고, ⟦판정없음⟧ 이면 빈 판정(받지 못함)을 낸다. ⟦판정느림⟧ 이면 0.6초 뒤에 낸다.
 //   뜻풀이([뜻풀이])에서 가장 최근에 들어온 말에 ⟦뜻아니오⟧ 면 아니오와 까닭, ⟦뜻없음⟧ 이면 빈 답, ⟦뜻목표⟧ 면 물음에 "이 일의 목표가 이루어졌는가" 가 있을 때만 예(없으면 아니오)를 낸다.
-// 계획 담당: 살피기([계획])에서 가장 최근에 들어온 말에 ⟦계획 JSON⟧ 이 있으면 계획 도구(plan)를 그 인자로 부르고 마친다(마지막 것). 없으면 답하지 않는다.
+// 계획 담당: 살피기([계획])에서 가장 최근에 들어온 말에 ⟦계획 JSON⟧ 이 있으면 계획 도구(plan)를 그 인자로 부르고 마친다(마지막 것). ⟦계획느림 JSON⟧ 은 2초 뒤에 부른다(앞 일을 보던 늦은 계획). 없으면 답하지 않는다.
 // 그 밖의 역할: 답하지 않는다(받은 글만 적음).
 // 멈추라는 신호를 받으면 그 사실도 적는다.
 import { appendFileSync } from 'node:fs'
@@ -94,9 +94,10 @@ export function fakeQuery({ prompt, options }) {
       if (role === 'planner') {
         // 사실 묶음에서 가장 최근에 들어온 말만 본다(처음 시킨 말에 남은 표시를 다시 쓰지 않게).
         const latest = text.match(/^(?:가장 최근에 들어온 말|사용자의 말[^:\n]*): ([\s\S]*?)(?:\n\n|$)/m)?.[1] ?? ''
-        const plan = [...latest.matchAll(/⟦계획 (\{[\s\S]*?\})⟧/g)].at(-1)
+        const plan = [...latest.matchAll(/⟦계획(느림)? (\{[\s\S]*?\})⟧/g)].at(-1)
         if (!/^\[계획\]$/m.test(text) || !plan) continue
-        await call('plan', JSON.stringify({ done: [], now: [], later: [], ...JSON.parse(plan[1]) }), 'desk')
+        if (plan[1]) await sleep(2000)
+        await call('plan', JSON.stringify({ done: [], now: [], later: [], ...JSON.parse(plan[2]) }), 'desk')
         yield answer('')
         yield result
         continue
