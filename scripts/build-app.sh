@@ -9,6 +9,10 @@ root="${0:A:h:h}"
 (cd "$root/app" && swift build -c release && ./.build/release/Lipsync --approve-check | grep -E '^(실패|점검 )')
 # 같은 점검을 소리로도 돌린다(섞인 덩어리, 짧은 꼬리, 주인의 두 마디 대답). 소리는 저장소 밖 임시 폴더에 지어 쓰고 지운다. 목소리나 목소리 구분 모델이 없으면 멈춘다.
 "$root/scripts/approve-voices.sh" "$root/app/.build/release/Lipsync"
+# 목소리 정확도 분석 도구의 셈 점검. 녹음도 모델도 쓰지 않는 부분만 돌린다(LIPSYNC_GUIDES 를 비워 앱과의 견줌은 건너뜀). 녹음 폴더 자리에는 빈 임시 폴더를 주고 지운다.
+bench=$(mktemp -d "${TMPDIR:-/tmp}/lipsync-bench.XXXXXX")
+env -u LIPSYNC_GUIDES "$root/app/.build/release/Lipsync" --voice-bench "$bench" --self-check | grep -E '^(셈 점검|  틀림)' || { rm -rf "$bench"; exit 1; }
+rm -rf "$bench"
 
 app="$root/dist/Lipsync.app"
 rm -rf "$app"
