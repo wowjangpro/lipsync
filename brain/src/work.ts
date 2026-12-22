@@ -42,6 +42,10 @@ export function sawMore(items: string[]) {
   seen = [...seen, ...items].slice(-20)
   wakePlanner()
 }
+/** 막힌 조작에서 비서가 본 것. 계획 담당을 깨우지 않고 쌓아 두어 다음 살피기에 실리게 한다. */
+export function sawWhileHeld(items: string[]) {
+  seen = [...seen, ...items].slice(-20)
+}
 /** 계획 담당을 깨운다. 살피는 중이면 끝난 뒤 한 번 더 살피게 한다. 다시 볼 때는 계획 담당이 스스로 정한다. */
 function wakePlanner() {
   if (!planning || planner.isQuiet()) return
