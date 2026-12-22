@@ -158,6 +158,9 @@ final class Voice {
     private(set) var heardMixed = false
     /// 그 덩어리의 어느 부분이 누구 목소리인지 적은 한 줄. 섞였을 때만 있다.
     private(set) var heardNote: String?
+    /// 승인을 기다리는 중에 들린 여러 조각의 말에서, 기준 목소리로 재지 못한 조각(짧아서 모름, 특징을 못 뽑음, 기준과 멂)이 있었는지.
+    /// 그 조각이 승인 대답이면 누구 것인지 알 수 없다. accepts 를 부른 그 흐름 안에서만 그 말의 것이다.
+    private(set) var heardUnconfirmed = false
     /// 조각 하나를 본 결과. seconds 는 앞뒤 조용한 부분을 뺀 길이, distance 는 견준 목소리와의 거리다.
     struct Part {
         /// mine: 기준 목소리. other: 기준이 아닌 목소리. voice: 기준이 없을 때 몇째 목소리인지.
@@ -173,7 +176,8 @@ final class Voice {
     /// 조각마다 본 것. 조각을 견줘 봤으면 섞이지 않았어도 채운다.
     private(set) var heardParts: [Part] = []
     /// 방금 accepts 의 셈(점검용). 통짜 벡터와 기준의 거리, 특징을 뽑은 횟수, 조각을 보는 데 든 시간.
-    private(set) var heardTally: (whole: Float?, wholes: Int, parts: Int, ms: Double) = (nil, 0, 0, 0)
+    /// ask 는 승인을 기다리는 중에 조각을 기준과 견주는 데 든 시간이다.
+    private(set) var heardTally: (whole: Float?, wholes: Int, parts: Int, ms: Double, ask: Double) = (nil, 0, 0, 0, 0)
 
     /// 앞뒤의 조용한 부분을 뺀 소리. 침묵이 섞이면 목소리 특징이 흐려진다. 가운데의 쉼은 그대로 둔다.
     static func voiced(_ samples: ArraySlice<Float>) -> [Float] {
@@ -365,8 +369,8 @@ final class Voice {
                 : ". 지금 하는 일을 시킨 목소리가 아닌 부분은 그 일을 시킨 사람의 말이 아닐 수 있다.") + ")"
     }
 
-    /// 이 말을 비서에게 넘겨도 되는지. working: 비서가 일을 하고 있는 중인지.
-    func accepts(_ samples: [Float], text: String, working: Bool = false, pieces: [Ears.Piece] = []) -> Bool {
+    /// 이 말을 비서에게 넘겨도 되는지. working: 비서가 일을 하고 있는 중인지. asking: 앱이 승인을 묻고 대답을 기다리는 중인지.
+    func accepts(_ samples: [Float], text: String, working: Bool = false, pieces: [Ears.Piece] = [], asking: Bool = false) -> Bool {
         pending = nil
         heardPrint = nil
         heardShort = nil
@@ -375,12 +379,15 @@ final class Voice {
         heardMixed = false
         heardNote = nil
         heardParts = []
-        heardTally = (nil, 0, 0, 0)
+        heardTally = (nil, 0, 0, 0, 0)
+        heardUnconfirmed = false
         heardIdle = !working
         heardNamed = Phrases.callsMe(text, name: Prefs.callName)
         let seconds = Double(samples.count) / 16000
         // 멈추라는 말은 누구 목소리든 받는다. 멈추는 것은 틀려도 안전한 쪽이다.
         guard state.mode != "off", let diarizer, !Phrases.isStop(text) else { return true }
+        // 승인 대답은 덩어리의 어느 조각에 있을지 모른다. 아래의 길이 끝난 뒤, 조각마다 기준 목소리인지 따로 확인한다. 다른 때의 길은 그대로다.
+        defer { if asking { confirm(samples, pieces: pieces, with: diarizer) } }
         let made = seconds >= Self.shortest ? (try? diarizer.extractSpeakerEmbedding(from: samples)).flatMap { diarizer.validateEmbedding($0) ? $0 : nil } : nil
         if seconds >= Self.shortest { heardTally.wholes = 1 }
         // 쉬는 중에 들린 짧은 말은 일을 시작하는 말일 수 있다. 특징은 여기서 뽑지 않고 말소리만 들고 있는다.
@@ -457,14 +464,46 @@ final class Voice {
     /// 방금 들은 말의 목소리가 기준 목소리로 확인됐는지. known: 기준과 가깝다. other: 기준과 멀다. unsure: 가릴 수 없다.
     enum Speaker { case known, other, unsure }
 
+    /// 승인 대답의 목소리를 견주는 기준. 주인이 정해졌으면 주인 목소리, 익히는 중이면 지금 일을 시킨 목소리다. 일을 시작한 말이나 이름을 부른 말에서 오지 않은 기준은 치지 않는다.
+    private var answerBase: [Float]? { state.mode == "locked" ? state.owner : (bossSoft ? nil : boss) }
+
     /// 방금 accepts 가 본 말(그 뒤 clear 나 mark 가 불리기 전)의 목소리를 기준과 견준다. 읽기만 하고 아무것도 바꾸지 않는다.
-    /// 기준은 주인이 정해졌으면 주인 목소리, 익히는 중이면 지금 일을 시킨 목소리다. 일을 시작한 말이나 이름을 부른 말에서 오지 않은 기준은 치지 않는다.
     /// 짧아서 특징이 없거나, 기준이 없거나, 꺼 두었거나, 모델이 없으면 unsure 다.
-    func lastSpeaker() -> Speaker {
-        guard state.mode != "off", diarizer != nil, let print = heardPrint else { return .unsure }
-        // 트랙 A 병합 뒤 고칠 자리: 방금 본 덩어리에 다른 목소리 조각이 섞였다는 값을 여기서 읽어, 섞였으면 unsure 로 답한다.
-        guard let base = state.mode == "locked" ? state.owner : (bossSoft ? nil : boss) else { return .unsure }
-        return Self.distance(base, print) < Self.limit ? .known : .other
+    /// 기준과 가깝게 나왔어도, 한 덩어리 안에서 목소리가 바뀌었거나 승인을 기다리는 중에 들린 말의 조각 가운데 기준 목소리로 재지 못한 것이 있으면 unsure 다.
+    /// 그때 heardPrint 는 기준 목소리 조각이나 덩어리 전체의 특징이라, 그것만 견주면 옆 사람의 대답이 붙은 말도 기준과 가깝게 나온다. 기준과 멀게 나온 말은 그대로 other 다.
+    /// pieces 가 거짓이면 조각 확인(heardUnconfirmed)을 보지 않는다. 점검이 이 확인 전의 답과 견주는 데만 쓴다.
+    func lastSpeaker(pieces: Bool = true) -> Speaker {
+        guard state.mode != "off", diarizer != nil, let print = heardPrint, let base = answerBase else { return .unsure }
+        guard Self.distance(base, print) < Self.limit else { return .other }
+        return heardMixed || (pieces && heardUnconfirmed) ? .unsure : .known
+    }
+
+    /// 승인을 기다리는 중에 들린 여러 조각의 말을 조각마다 기준 목소리와 견준다. 하나라도 기준 목소리로 재지 못하면 heardUnconfirmed 를 세운다.
+    /// 덩어리 전체가 기준과 가까워도 잰다. 끝에 붙은 옆 사람의 짧은 대답은 전체 거리에 드러나지 않는다. 짧은 조각은 특징을 뽑지 않고 바로 모름으로 친다.
+    /// 아무것도 바꾸지 않는다(무리, 주인 목소리, 일을 시킨 목소리, heardPrint 그대로). lastSpeaker 가 known 일 수 없는 말(섞였다고 섰음, 기준이 없음, 덩어리가 기준과 멂)은 재지 않는다.
+    private func confirm(_ samples: [Float], pieces: [Ears.Piece], with diarizer: DiarizerManager) {
+        guard pieces.count > 1, !heardMixed, let print = heardPrint, let base = answerBase, Self.distance(base, print) < Self.limit else { return }
+        let began = Date()
+        defer { heardTally.ask = Date().timeIntervalSince(began) * 1000 }
+        let clips = pieces.map { Self.voiced(samples[max(0, $0.from)..<min(max(0, $0.to), samples.count)]) }
+        var told: [String] = []
+        func doubt(_ i: Int, _ why: String) {
+            heardUnconfirmed = true
+            told.append(String(format: "%@ (%.1f초)", why, Double(clips[i].count) / 16000))
+        }
+        // 짧은 조각이 있으면 특징을 뽑을 것도 없이 모름이다.
+        for i in clips.indices where Double(clips[i].count) / 16000 < Self.shortest { doubt(i, "짧아서 누구 목소리인지 모름") }
+        if !heardUnconfirmed {
+            for i in clips.indices {
+                let seconds = Double(clips[i].count) / 16000
+                guard let p = (try? diarizer.extractSpeakerEmbedding(from: clips[i])).flatMap({ diarizer.validateEmbedding($0) ? $0 : nil }) else { doubt(i, "누구 목소리인지 가리지 못함"); break }
+                let d = Self.distance(base, p)
+                // 한 사람의 긴 말은 기준과 훨씬 가깝게 나온다. 긴 조각이 어중간하게 가까우면 그 안에 다른 목소리가 섞였을 수 있다.
+                if d >= Self.limit || (seconds >= 6 && d >= 0.25) { doubt(i, String(format: "기준 목소리로 재지 못함 %.2f", d)); break }
+                told.append(String(format: "기준 목소리 %.2f (%.1f초)", d, seconds))
+            }
+        }
+        onLog("승인을 기다리는 중의 조각 \(pieces.count)개: " + told.joined(separator: " / ") + (heardUnconfirmed ? ". 승인 대답이 누구 것인지 알 수 없음" : ""))
     }
 
     // MARK: - 직접 등록
@@ -513,7 +552,7 @@ final class Voice {
     }
 
     /// 글로 넣은 말처럼 목소리가 없는 말이다.
-    func clear() { pending = nil; heardPrint = nil; heardIdle = false; heardShort = nil; heardVoices = []; heardAside = nil }
+    func clear() { pending = nil; heardPrint = nil; heardIdle = false; heardShort = nil; heardVoices = []; heardAside = nil; heardUnconfirmed = false }
 
     /// 방금 가린 말을 이 번호로 비서에게 넘긴다.
     func mark(_ uid: Int, spoken: Bool = true) {
@@ -628,6 +667,12 @@ final class Voice {
             onDecided("지금까지 일을 가장 많이 시킨 목소리를 주인으로 정했습니다. 이제 이 목소리의 말만 듣겠습니다. 아니면 글로 \"목소리 다시 배워\"라고 입력해 주세요.")
         }
         save()
+    }
+
+    /// 주인 목소리와 이 소리의 거리. 점검이 주인 목소리가 흐르는지 보는 데만 쓴다. 아무것도 바꾸지 않는다.
+    func ownerDistance(_ samples: [Float]) -> Float? {
+        guard let owner = state.owner, let diarizer, let made = try? diarizer.extractSpeakerEmbedding(from: samples), diarizer.validateEmbedding(made) else { return nil }
+        return Self.distance(owner, made)
     }
 
     /// 지금 일을 시킨 목소리와 이 소리의 거리(점검용). 기준이 없거나 소리가 짧으면 nil. 아무것도 바꾸지 않는다.

@@ -340,7 +340,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             // 주인 목소리가 정해졌으면 다른 사람의 말은 Claude 에게 넘기지 않는다.
             // 하던 일이 없으면 앞 일을 시킨 목소리는 잊는다. 승인을 기다리는 동안은 일이 끝난 것이 아니다.
             if !self.busy, !self.keeping { self.voice.taskEnded() }
-            guard self.voice.accepts(self.ears.lastClip, text: t, working: self.working, pieces: self.ears.lastPieces) else {
+            guard self.voice.accepts(self.ears.lastClip, text: t, working: self.working, pieces: self.ears.lastPieces, asking: self.answer != nil && self.model.question != nil) else {
                 self.probe?.log("다른 목소리라 넘김: \(t)")
                 // 일하는 중에는 넘긴 말을 알약에 적지 않고 들은 색도 바로 거둔다. 넘긴 말은 설정 창에 남는다.
                 self.model.heard = self.busy ? "" : "(다른 목소리라 넘김) \(t)"
