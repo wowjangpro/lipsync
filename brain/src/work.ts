@@ -213,8 +213,6 @@ export async function yesNoWhy(question: string): Promise<{ verdict: boolean | u
   return { verdict: undefined, why: '' }
 }
 
-/** 예, 아니오로 답할 수 있는 뜻풀이를 감독에게 묻는다. 답을 받지 못하면 undefined. */
-export const yesNo = async (question: string) => (await yesNoWhy(question)).verdict
 
 /**
  * 승인을 기다리는 중에 들린 말이 승인인지 감독이 정한다. 분명하지 않으면 null.
