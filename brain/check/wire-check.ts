@@ -435,6 +435,22 @@ await part('막힌 act 는 조작으로 세지 않고 풀린 뒤의 act 는 셈'
   check('풀린 뒤의 act 는 셈(판정이 돌고 계획 담당이 깨워짐)', b.calls('act') === 1 && judges(b) === 1 && plans(b) === 1, `act ${b.calls('act')}개, 판정 ${judges(b)}번, 계획 담당 ${plans(b)}개`)
 })
 
+await part('막힌 act 가 넘긴 본 것은 계획 담당을 깨우지 않고 쌓아 두었다가 다음 살피기에 실음', async () => {
+  const b = await brain('막힌본것')
+  const SEEN = '{"steps":[{"action":"key","key":"space"}],"risky":"","seen":["시험으로 꾸민 본 것"]}'
+  // 한 차례에 act(계획 담당이 깨어 계획을 적고 마침) → 쉼 → 그 사이 정지 → 본 것을 실은 act(막힘).
+  await b.say(`일 해 줘 ⟦act ${ACT}⟧ ⟦sleep {"ms":1500}⟧ ⟦act ${SEEN}⟧ ⟦계획 {"now":["시험으로 할 것"],"again_sec":600}⟧`, { hold: true })
+  await b.until('첫 act 로 깬 계획 담당의 계획', () => b.taps().some((t) => t.role === 'planner' && t.tool === 'plan'))
+  await b.interrupt()
+  await b.sleep(300)
+  check('두 번째 act 는 막힘(전제)', b.toolTexts('act')[1]?.includes(BLOCKED) === true, b.toolTexts('act')[1])
+  check('막힌 act 의 본 것으로 계획 담당을 깨우지 않음', plans(b) === 1, `계획 담당이 받은 살피기 ${plans(b)}개`)
+  await b.say(`다시 해 줘 ⟦act ${ACT}⟧`)
+  await b.sleep(300)
+  const next = b.roleTexts('planner').filter((t) => /^\[계획\]$/m.test(t)).at(-1) ?? ''
+  check('막힌 act 의 본 것은 버리지 않고 다음 살피기 글에 실림', plans(b) === 2 && next.includes('비서가 화면에서 새로 본 것') && next.includes('시험으로 꾸민 본 것'), next.slice(-300))
+})
+
 await part('막힌 reflex 는 돌려보내지 않고 조작으로 세지 않음, 풀린 뒤의 reflex 는 셈', async () => {
   const b = await brain('막힌반사')
   b.write({ t: 'interrupt' })

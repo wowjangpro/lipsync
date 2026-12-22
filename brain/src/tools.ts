@@ -80,7 +80,8 @@ async function forward(name: AppTool, raw: unknown) {
     const expect = (args as { expect?: string }).expect
     const seen = (args as { seen?: string[] }).seen
     const risky = (args as { risky?: string }).risky
-    if (seen?.length) work.sawMore(seen)
+    // 막힌 조작에서 본 것도 사실이라 버리지 않되, 계획 담당을 깨우지는 않는다(다시 연 일의 첫 살피기를 밀어내지 않게).
+    if (seen?.length) held ? work.sawWhileHeld(seen) : work.sawMore(seen)
     // 밖으로 나간 것을 남긴다. 글의 내용은 적지 않는다.
     const done = [...r.text.matchAll(/^(\d+)\. 완료/gm)].map((m) => steps[+m[1]! - 1]).filter((s) => s !== undefined)
     for (const s of done) {
