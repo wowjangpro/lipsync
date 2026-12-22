@@ -4,3 +4,15 @@ dist/
 .signing/
 .DS_Store
 *.log
+# 소리 파일은 저장소에 두지 않는다(합성 음성도). 점검이 쓰는 소리는 scripts/approve-voices.sh 가 돌 때마다 저장소 밖에 짓는다.
+*.wav
+*.aiff
+*.aif
+*.aifc
+*.caf
+*.m4a
+*.mp3
+*.flac
+*.ogg
+*.opus
+*.wma
