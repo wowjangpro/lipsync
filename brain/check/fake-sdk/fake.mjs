@@ -5,11 +5,12 @@
 //   ⟦대기오류⟧ 신호가 올 때까지 기다렸다가 결과 없이 오류로 끝난다(CLI 오류를 흉내 냄).
 //   ⟦글대기⟧ 글을 쓴 뒤 신호를 기다리고, 신호 뒤 0.3초 있다가 마친다. ⟦한도대기⟧ 는 같되 주고받기 한도에 닿은 결과로 마친다.
 //   ⟦늦은시작⟧ 차례 시작 알림을 내기 전에 신호를 기다린다(말을 넘겼는데 차례 시작 알림이 아직 안 온 틈). 신호 뒤 알림과 글을 내고 마친다.
+//   ⟦판정 도구 JSON⟧ 그 맥 도구를 부르고 글을 쓴 뒤 끝내기 훅(Stop)을 불러 감독의 판정을 받고 마친다. ⟦판정대기 도구 JSON⟧ 은 판정 뒤 신호를 기다렸다가(판정 도중에 이미 왔으면 기다리지 않음) 0.3초 뒤 마친다.
 //   ⟦창 도구 JSON⟧ 이 차례는 곧바로 마치고, 이어서 스스로 새 차례를 시작해(남은 말로 도는 차례를 흉내 냄) 신호가 오거나 1.5초가 지나면 그 도구를 부르고 마친다.
 //   그 밖에는 짧은 물음으로 답하고 차례를 마친다(물음으로 끝내야 남은 할 일 알림이 쌓여 할 일이 저절로 멈추지 않는다).
 //   인수인계 부탁을 받으면 신호가 올 때까지 기다렸다가 글을 쓰고 마친다.
 // 듣는 담당: 들린 말 칸에 ⟦들음⟧ 이면 (들음), ⟦무시⟧ 면 (무시), ⟦늦게⟧ 면 0.4초 뒤 (모름), 그 밖에는 곧바로 (모름).
-// 감독: 늘 "예". 계획 담당과 그 밖의 역할: 답하지 않는다(받은 글만 적음).
+// 감독: 늘 "예". 다만 판정([판정])에서 사용자의 말에 ⟦바로잡음⟧ 이 있으면 바로잡은 답을 붙여 통과시키고, ⟦판정없음⟧ 이면 빈 판정(받지 못함)을 낸다. ⟦판정느림⟧ 이면 0.6초 뒤에 낸다. 계획 담당과 그 밖의 역할: 답하지 않는다(받은 글만 적음).
 // 멈추라는 신호를 받으면 그 사실도 적는다.
 import { appendFileSync } from 'node:fs'
 
@@ -45,7 +46,13 @@ export function fakeQuery({ prompt, options }) {
   const role = roleOf(options?.systemPrompt)
   put({ role, open: true })
   let release = null
+  let signalled = false
   const hold = () => new Promise((r) => (release = r))
+  /** 끝내기 훅(Stop)을 부른다. 진짜 CLI 처럼 차례를 마치려 할 때 한 번. */
+  async function stopHooks(last) {
+    for (const m of options?.hooks?.Stop ?? []) for (const h of m.hooks) await h({ hook_event_name: 'Stop', last_assistant_message: last }, undefined, { signal: new AbortController().signal })
+    put({ role, judged: true })
+  }
   async function call(name, json) {
     const handler = options?.mcpServers?.mac?.handlers?.get(name)
     const back = handler ? await handler(JSON.parse(json), {}) : { content: [{ type: 'text', text: `도구 ${name} 없음` }] }
@@ -54,6 +61,7 @@ export function fakeQuery({ prompt, options }) {
   async function* run() {
     const source = typeof prompt === 'string' ? [{ message: { content: prompt } }] : prompt
     for await (const m of source) {
+      signalled = false
       const text = textOf(m?.message?.content)
       put({ role, text })
       if (role === 'listener') {
@@ -63,7 +71,14 @@ export function fakeQuery({ prompt, options }) {
         yield result
         continue
       }
-      if (role === 'advisor') { yield answer('예\n시험으로 꾸민 답'); yield result; continue }
+      if (role === 'advisor') {
+        if (/^\[판정\]$/m.test(text)) {
+          if (text.includes('⟦판정느림⟧')) await sleep(600)
+          yield answer(text.includes('⟦판정없음⟧') ? '' : text.includes('⟦바로잡음⟧') ? '예\n답: 시험으로 바로잡은 답' : '예\n시험으로 꾸민 답')
+        } else yield answer('예\n시험으로 꾸민 답')
+        yield result
+        continue
+      }
       if (role !== 'assistant') continue
       if (saidOf(text).includes('⟦늦은시작⟧')) {
         await hold()
@@ -100,6 +115,19 @@ export function fakeQuery({ prompt, options }) {
         yield result
         continue
       }
+      d = said.match(/⟦판정(대기)? (\w+) ([\s\S]*?)⟧/)
+      if (d) {
+        await call(d[2], d[3])
+        const last = '시험으로 꾸민 판정 받은 차례의 글'
+        yield answer(last)
+        await stopHooks(last)
+        if (d[1]) {
+          if (!signalled) await hold()
+          await sleep(300)
+        }
+        yield result
+        continue
+      }
       d = said.match(/⟦창 (\w+) ([\s\S]*?)⟧/)
       if (d) {
         yield answer('알겠어요. 더 할 것이 있을까요?')
@@ -121,7 +149,7 @@ export function fakeQuery({ prompt, options }) {
   // 멈추라는 신호는 기다리던 차례를 풀어 준다. 그 밖의 손잡이(모델 목록, 생각 깊이 등)는 빈 값을 돌려준다.
   return new Proxy(run(), {
     get(t, k) {
-      if (k === 'interrupt') return () => { put({ role, interrupt: true }); release?.(); release = null; return Promise.resolve() }
+      if (k === 'interrupt') return () => { signalled = true; put({ role, interrupt: true }); release?.(); release = null; return Promise.resolve() }
       if (k === 'close') return () => release?.()
       if (k in t) { const v = t[k]; return typeof v === 'function' ? v.bind(t) : v }
       if (k === 'then') return undefined
