@@ -1,3 +1,4 @@
+import { constants } from 'node:os'
 import { createInterface } from 'node:readline'
 
 export type AppTool = 'act' | 'look' | 'peek' | 'menus' | 'reflex' | 'watch' | 'unwatch' | 'speak' | 'watch_me' | 'hide' | 'voice'
@@ -54,8 +55,24 @@ export type ToApp =
   | { t: 'undue'; id: number }
   | { t: 'permitted'; ok: boolean }
 
+/** 끝나는 중이면 더 내보내지 않는다. */
+let leaving = false
+
 export function send(message: ToApp): void {
+  if (leaving) return
   process.stdout.write(JSON.stringify(message) + '\n')
+}
+
+/**
+ * 두뇌를 끝낸다. process.exit 로 나가야 SDK 가 띄운 claude 자식을 끈다. 신호의 기본 처리로 죽으면 하던 차례의 자식이 남는다.
+ * 아직 다 내보내지 못한 줄이 있으면 마저 내보내고 나간다. 앱이 읽지 않으면 0.5초만 기다린다.
+ */
+function leave(code: number) {
+  if (leaving) return
+  leaving = true
+  if (!process.stdout.writableLength) process.exit(code)
+  setTimeout(() => process.exit(code), 500)
+  process.stdout.write('', () => process.exit(code))
 }
 
 export function listen(onMessage: (m: FromApp) => void): void {
@@ -69,7 +86,9 @@ export function listen(onMessage: (m: FromApp) => void): void {
     }
   })
   // 앱이 죽으면 두뇌도 함께 끝난다.
-  lines.on('close', () => process.exit(0))
+  lines.on('close', () => leave(0))
+  // 앱이 끄거나 터미널이 닫혀도 같은 길로 나간다. 두 번 받아도 한 번만 나간다.
+  for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) process.on(sig, () => leave(128 + constants.signals[sig]))
 }
 
 type Result = Extract<FromApp, { t: 'result' }>
