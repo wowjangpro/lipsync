@@ -46,6 +46,8 @@ const held = new Map<number, { at: number; stop: number }>()
 const delayed = new Map<number, { at: number; stop: number }>()
 /** 묶은 일정에 앱이 넘길 글. 글자 그대로 같은 앱 글만 버린다. 버리면 지운다. */
 const dropping = new Set<string>()
+/** 묶인 뒤 아직 실제로 시작하지 않은 일정의 미리 허락한 범위. 앱은 그 일정을 도는 중으로 잡아 둔 채일 수 있다. 그 일정이 실제로 시작하면 지운다. */
+const unstarted = new Map<number, string>()
 const clock = (ms: number) => new Date(ms).toLocaleTimeString('sv-SE').slice(0, 5)
 
 function load() {
@@ -112,6 +114,8 @@ export function hold(id: number, stop: number) {
   const at = atOf(id)
   if (at === undefined) return
   held.set(id, { at, stop })
+  const e = items.find((i) => i.id === id)
+  if (e?.allowed) unstarted.set(id, e.allowed)
   const text = toldText.get(id)
   if (text) dropping.add(text)
 }
@@ -125,6 +129,9 @@ export function unhold() {
   held.clear()
 }
 
+/** 묶인 뒤 실제로 시작하지 않은 일정의 미리 허락한 범위와 같은지. 그 범위로는 승인하지 않는다. */
+export const unstartedScope = (allowed: string) => !!allowed && [...unstarted.values()].includes(allowed)
+
 /** 앱이 넘긴 글이 묶어 둔 일정의 글과 글자 그대로 같으면 true(그 표시는 지운다). */
 export function drops(text: string): boolean {
   return dropping.delete(text)
@@ -136,6 +143,7 @@ export function remove(id: number): Entry {
   told.delete(id)
   held.delete(id)
   delayed.delete(id)
+  unstarted.delete(id)
   send({ t: 'undue', id })
   save()
   return e
@@ -152,6 +160,7 @@ export function skip(id: number): Entry | null {
   told.delete(id)
   held.delete(id)
   delayed.delete(id)
+  unstarted.delete(id)
   send({ t: 'undue', id })
   save()
   return e
@@ -164,6 +173,7 @@ export function change(id: number, patch: Partial<Pick<Entry, 'what' | 'at' | 'r
     told.delete(id)
     held.delete(id)
     delayed.delete(id)
+    unstarted.delete(id)
     send({ t: 'undue', id })
   }
   save()
@@ -199,6 +209,7 @@ export function started(id: number) {
   const e = items.find((i) => i.id === id)
   told.delete(id)
   delayed.delete(id)
+  unstarted.delete(id)
   if (!e) return
   if (e.repeat === 'none') items = items.filter((i) => i.id !== id)
   else e.at = following(e, Date.now())

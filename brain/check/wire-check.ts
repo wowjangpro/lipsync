@@ -333,6 +333,33 @@ await part('묶인 한가할 때 되풀이 일정이 풀릴 때 5분 넘게 늦�
   check('5분 넘게 늦었어도 미뤄진 일정은 건너뛰지 않고 사실 줄과 함께 다시 알림', b.dues(1)[1]?.includes('멈춘 동안') === true, b.dues(1)[1])
 })
 
+await part('묶여 시작하지 않은 일정의 미리 허락한 범위', async () => {
+  const b = await brain('허락범위', { schedule: [{ ...entry(1, Date.now() - 120_000), allowed: '시험으로 꾸민 범위: 임시 파일 지우기' }] })
+  await b.until('일정 알림', () => b.dues(1).length === 1)
+  await b.interrupt(false)
+  await b.sleep(200)
+  b.write({ t: 'began', id: 1 })
+  await b.sleep(200)
+  const asked = () => b.roleTexts('advisor').filter((t) => t.startsWith('[미리 허락]')).length
+  const answers = () => b.out().filter((m) => m.t === 'permitted')
+  b.write({ t: 'permit', what: '시험으로 꾸민 동작', allowed: '시험으로 꾸민 범위: 임시 파일 지우기' })
+  await b.until('미리 허락 답', () => answers().length === 1)
+  check('묶여 시작하지 않은 일정의 범위로 온 물음은 감독에게 묻지 않고 범위 밖으로 답함', answers()[0]!.ok === false && asked() === 0, `답 ${JSON.stringify(answers()[0])}, 감독에게 물음 ${asked()}번`)
+  b.write({ t: 'permit', what: '시험으로 꾸민 동작', allowed: '다른 범위' })
+  await b.until('두 번째 미리 허락 답', () => answers().length === 2)
+  check('다른 범위의 물음은 그대로 감독에게 감', asked() === 1, `감독에게 물음 ${asked()}번`)
+  await b.say('새로 시킬게')
+  await b.until('묶은 일정을 다시 알림', () => b.dues(1).length === 2, 4500)
+  b.write({ t: 'permit', what: '시험으로 꾸민 동작', allowed: '시험으로 꾸민 범위: 임시 파일 지우기' })
+  await b.until('세 번째 미리 허락 답', () => answers().length === 3)
+  check('풀려 다시 알렸어도 실제로 다시 시작하기 전에는 그 범위를 쓰지 않음', answers()[2]!.ok === false && asked() === 1, `감독에게 물음 ${asked()}번`)
+  b.write({ t: 'began', id: 1 })
+  await b.sleep(300)
+  b.write({ t: 'permit', what: '시험으로 꾸민 동작', allowed: '시험으로 꾸민 범위: 임시 파일 지우기' })
+  await b.until('네 번째 미리 허락 답', () => answers().length === 4)
+  check('그 일정이 실제로 다시 시작한 뒤에는 원래대로 감독에게 물음', asked() === 2, `감독에게 물음 ${asked()}번`)
+})
+
 await part('정지 전 시각 일정의 글이 막힌 동안 옴', async () => {
   const b = await brain('묶음글', { schedule: [entry(1, Date.now() - 120_000)] })
   await b.until('일정 알림', () => b.dues(1).length === 1)
