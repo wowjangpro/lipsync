@@ -54,14 +54,13 @@ enum BenchMath {
     static func bin(_ samples: Int) -> Int { samples < 16000 ? 0 : samples < 32000 ? 1 : samples < 64000 ? 2 : 3 }
 
     /// 갈린 것이 a 대 b 일 때, 두 쪽이 반반이라면 이만큼 치우칠 확률(양쪽).
+    /// 항마다 로그로 셈해 갈린 것이 천 개를 넘어도 0.5 의 거듭제곱이 0 으로 내려가지 않게 한다.
     static func signTest(_ a: Int, _ b: Int) -> Double {
         let n = a + b
         guard n > 0 else { return 1 }
-        var term = pow(0.5, Double(n)), sum = 0.0
-        for i in 0...min(a, b) {
-            sum += term
-            term = term * Double(n - i) / Double(i + 1)
-        }
+        let whole = lgamma(Double(n) + 1) - Double(n) * log(2.0)
+        var sum = 0.0
+        for i in 0...min(a, b) { sum += exp(whole - lgamma(Double(i) + 1) - lgamma(Double(n - i) + 1)) }
         return min(1, 2 * sum)
     }
 
@@ -94,6 +93,12 @@ enum BenchMath {
         a + b < 6 ? nil : signTest(a, b)
     }
 
+    /// 짝지은 갈림의 이름이 맞게 붙었는지. 주인 쪽 (새로 받음 - 새로 놓침) 은 지금의 놓침 - 이 방식의 놓침,
+    /// 주변 쪽 (새로 받음 - 새로 넘김) 은 이 방식의 받음 - 지금의 받음과 늘 같다. 어긋나면 이름이 뒤바뀐 것이다.
+    static func pairedAgrees(gained: Int, lost: Int, blocked: Int, leaked: Int, nowMiss: Int, rowMiss: Int, nowAccept: Int, rowAccept: Int) -> Bool {
+        gained - lost == nowMiss - rowMiss && leaked - blocked == rowAccept - nowAccept
+    }
+
     /// 자료가 모자라 재지 못하는 것들. 결과 맨 위의 경고에 적는다.
     static func shortages(ambientSets: Int, fitOwners: Int, fitOthers: Int, antis: Int, testOwners: Int, testOthers: Int) -> [String] {
         var out: [String] = []
@@ -106,8 +111,8 @@ enum BenchMath {
         if fitOwners == 0 { out.append("맞춤 쪽 주인 덩어리가 없어 맞춘 한계값(규칙 1, 2)의 줄은 재지 못함") }
         if fitOthers == 0 { out.append("맞춤 쪽 주변 덩어리가 없어 맞춘 한계값(규칙 1, 2)의 줄은 재지 못함") }
         if antis == 0 { out.append("반대 기준 덩어리가 없어 (가)는 재지 못함") }
-        if testOwners == 0 { out.append("재기 쪽 주인 덩어리가 없어 견줄 방식의 주인 놓침은 재지 못함") }
-        if testOthers == 0 { out.append("재기 쪽 주변 덩어리가 없어 견줄 방식의 남 받음은 재지 못함") }
+        if testOwners == 0 { out.append("재기 쪽에 거리로 가릴 수 있는 주인 덩어리가 없어 견줄 방식의 주인 놓침(표 1)은 재지 못함") }
+        if testOthers == 0 { out.append("재기 쪽에 거리로 가릴 수 있는 주변 덩어리가 없어 견줄 방식의 남 받음(표 1)은 재지 못함") }
         return out
     }
 
@@ -235,6 +240,17 @@ enum BenchMath {
         expect("짝지은 차이 다섯은 말할 수 없음", paired(3, 2) == nil && paired(5, 0) == nil)
         expect("짝지은 차이 6:0", near(paired(6, 0), 0.03125))
         expect("짝지은 차이 4:2", near(paired(4, 2), 0.6875))
+        // 갈린 것이 아주 많아도 반반이면 1 이다(2 의 거듭제곱이 0 으로 내려가 무너지면 안 된다).
+        expect("부호 검정 600:600", near(signTest(600, 600), 1))
+        expect("부호 검정 537:538", near(signTest(537, 538), 1))
+        expect("부호 검정 1100:1000", signTest(1100, 1000) > 0.02 && signTest(1100, 1000) < 0.04)
+        // 이름이 맞는 갈림: 지금 놓침 3 이 이 방식 놓침 1 로, 새로 받음 2 새로 놓침 0. 지금 받음 1 이 이 방식 받음 2 로, 새로 받음 1 새로 넘김 0.
+        expect("짝지은 이름 맞음", pairedAgrees(gained: 2, lost: 0, blocked: 0, leaked: 1, nowMiss: 3, rowMiss: 1, nowAccept: 1, rowAccept: 2))
+        expect("짝지은 이름 주인 쪽 뒤바뀜", !pairedAgrees(gained: 0, lost: 2, blocked: 0, leaked: 1, nowMiss: 3, rowMiss: 1, nowAccept: 1, rowAccept: 2))
+        expect("짝지은 이름 주변 쪽 뒤바뀜", !pairedAgrees(gained: 2, lost: 0, blocked: 1, leaked: 0, nowMiss: 3, rowMiss: 1, nowAccept: 1, rowAccept: 2))
+        // 추임새 판정의 사본. 글자와 숫자만 남겨 비었거나 모두 "어음아흠으" 이면 추임새다.
+        expect("추임새 맞음", ["어", "음...", "어어 음", "", "?!"].allSatisfy { ClipStore.looksFiller($0) })
+        expect("추임새 아님", ["응", "흥", "창을 닫아줘", "어 그거", "1"].allSatisfy { !ClipStore.looksFiller($0) })
 
         // 모자란 자료의 경고. 모두 넉넉하면 없음, 주변 묶음 셋에 맞춤 주인만 0 이면 하나.
         expect("모자람 없음", shortages(ambientSets: 3, fitOwners: 5, fitOthers: 5, antis: 5, testOwners: 5, testOthers: 5).isEmpty)
@@ -706,7 +722,7 @@ extension VoiceBench {
         // 자료가 모자라 재지 못하는 칸은 맨 위의 경고에도 적는다. 시간순 나눔의 기준 3 으로 센다(기준 B 도 같은 덩어리를 잰다).
         let first = evals[0]
         warnings += BenchMath.shortages(ambientSets: sets.filter { $0.kind == "ambient" }.count, fitOwners: first.fitOwners, fitOthers: first.fitOthers, antis: first.antis,
-                                        testOwners: first.testOwners.count + first.blindOwners, testOthers: first.testOthers.count + first.blindOthers)
+                                        testOwners: first.testOwners.count, testOthers: first.testOthers.count)
 
         // 무작위 나눔. 씨앗이 같으면 같은 나눔이 나온다.
         var book: [[String: [Tally]]] = bases.map { _ in [:] }
@@ -1052,6 +1068,9 @@ extension VoiceBench {
                 // 판정은 "주인으로 봄"이 참이다. 주인 쪽은 거짓→참이 새로 받음, 주변 쪽은 참→거짓이 새로 넘김.
                 let mine = BenchMath.flips(now.ownerSays, row.ownerSays), theirs = BenchMath.flips(now.otherSays, row.otherSays)
                 let gained = mine.toTrue, lost = mine.toFalse, blocked = theirs.toFalse, leaked = theirs.toTrue
+                guard BenchMath.pairedAgrees(gained: gained, lost: lost, blocked: blocked, leaked: leaked, nowMiss: now.miss, rowMiss: row.miss, nowAccept: now.accept, rowAccept: row.accept) else {
+                    VoiceTools.fail("\(row.plan.title): 지금 방식 대비 갈린 수가 두 방식의 틀림 수와 맞지 않음. 도구의 셈이 틀렸다")
+                }
                 func verdict(_ x: Int, _ y: Int) -> String { BenchMath.paired(x, y).map { String(format: "부호 검정 p=%.3f", $0) } ?? "차이를 말할 수 없음" }
                 say("    지금 방식 대비: 주인 쪽 갈림 \(gained + lost)개(지금은 놓쳤는데 받음 \(gained), 지금은 받았는데 놓침 \(lost)) \(verdict(gained, lost)) | 주변 쪽 갈림 \(blocked + leaked)개(지금은 받았는데 넘김 \(blocked), 지금은 넘겼는데 받음 \(leaked)) \(verdict(blocked, leaked))")
                 m["paired"] = ["ownerGained": gained, "ownerLost": lost, "ownerP": benchNumber(BenchMath.paired(gained, lost)),
@@ -1099,6 +1118,63 @@ extension VoiceBench {
 // MARK: - 자기 점검
 
 extension VoiceBench {
+    /// 등록 흉내와 견줄 방식의 점수가 맞는 덩어리를 쓰는지, 손으로 만든 두 차원 특징으로 본다. 파일도 모델도 쓰지 않는다.
+    /// 특징은 각도 a 의 단위 벡터이고, 두 특징의 거리는 1 - cos(각도 차)다.
+    static func wiringCheck() -> (count: Int, failed: [String]) {
+        var count = 0, failed: [String] = []
+        func expect(_ name: String, _ ok: Bool) {
+            count += 1
+            if !ok { failed.append(name) }
+        }
+        func near(_ a: Float?, _ b: Double) -> Bool { a.map { abs(Double($0) - b) < 0.0001 } ?? false }
+        func unit(_ degrees: Double) -> [Float] { [Float(cos(degrees * .pi / 180)), Float(sin(degrees * .pi / 180))] }
+        let bench = VoiceBench(root: URL(filePath: "/"))
+        bench.sets = [Group(name: "o", kind: "owner", started: 0, sessions: []), Group(name: "a", kind: "ambient", started: 1, sessions: [])]
+        // (묶음, 각도 또는 특징 없음, 초, 멈추라는 말, 쓰임)
+        let rows: [(Int, Double?, Double, Bool, Role)] = [
+            (0, 0, 2, false, .material), (0, 180, 2, false, .material), (0, 30, 2, false, .material), (0, 15, 2, false, .material),
+            (0, 75, 2, false, .test), (0, 15, 2, false, .test), (0, nil, 0.5, false, .test), (0, 10, 2, false, .fit),
+            (1, 165, 2, false, .anti), (1, 75, 2, true, .anti), (1, 170, 2, false, .test), (1, nil, 0.5, false, .test), (1, nil, 0.5, false, .fit), (1, 120, 2, false, .fit),
+        ]
+        for (n, r) in rows.enumerated() {
+            let samples = Int(r.2 * 16000)
+            let line = ClipStore.Clip(file: "\(n).wav", session: "s", index: n, text: r.3 ? "멈춰" : "말", samples: samples, seconds: r.2, at: Double(n), lastVoice: Double(n), rest: nil, source: nil)
+            var item = Item(set: r.0, kind: bench.sets[r.0].kind, line: line, path: "")
+            item.print = r.1.map(unit)
+            item.stop = r.3
+            bench.items.append(item)
+        }
+        bench.prepare()
+        // 등록: 0° 를 첫 문장으로, 180° 는 첫 문장과 거리 2 라 버리고, 30° 와 15° 를 받는다. 0° 와 30° 를 반씩 합치면 15°, 거기에 15° 를 1/3 섞어도 15°.
+        guard let base = bench.enroll([0, 1, 2, 3], upTo: 3, label: "3") else {
+            expect("손 자료 등록", false)
+            return (count, failed)
+        }
+        expect("손 자료 등록이 받은 것", base.members == [0, 2, 3])
+        expect("손 자료 등록이 버린 것", base.skipped == [1])
+        expect("손 자료 평균 기준", near(Voice.benchDistance(base.ref, unit(15)), 0))
+        let e = bench.evaluate(rows.map { $0.4 }, base)
+        // 지금: 75° 는 15° 와 60° 차이라 0.5, 170° 는 155° 차이라 1 + cos 25° = 1.90631.
+        expect("손 자료 지금 점수", near(e.scores[0][4], 0.5) && near(e.scores[0][5], 0) && near(e.scores[0][10], 1.90631))
+        // (나): 기준을 낸 0°, 30°, 15° 가운데 가장 가까운 것. 75° 는 30° 와 45° 차이라 0.29289, 170° 는 30° 와 140° 차이라 1 + cos 40° = 1.76604.
+        // 등록이 버린 180° 가 들어가면 170° 의 점수가 0.01519 로 무너진다.
+        expect("손 자료 여러 기준 점수", near(e.scores[1][4], 0.29289) && near(e.scores[1][5], 0) && near(e.scores[1][10], 1.76604))
+        // (가): 지금 점수 - 가릴 수 있는 반대 기준(165°) 가운데 가장 가까운 것. 멈추라는 말인 75° 반대 기준은 쓰지 않는다.
+        // 75° 는 0.5 - 1 = -0.5, 15° 는 0 - (1 + cos 30°) = -1.86603, 170° 는 1.90631 - (1 - cos 5°) = 1.90250.
+        expect("손 자료 반대 기준 점수", near(e.scores[2][4], -0.5) && near(e.scores[2][5], -1.86603) && near(e.scores[2][10], 1.90250))
+        expect("손 자료 반대 기준 수", e.antis == 1)
+        // 재기: 가릴 수 있는 주인 둘(4, 5)과 주변 하나(10), 가릴 수 없는 주인 하나(6)와 주변 하나(11). 맞춤의 짧은 주변(12)은 세지 않는다.
+        expect("손 자료 재기 수", e.testOwners == [4, 5] && e.testOthers == [10] && e.blindOwners == 1 && e.blindOthers == 1 && e.fitOwners == 1 && e.fitOthers == 1)
+        // 지금(0.45): 75° 를 놓쳐 표 1 놓침 1/2, 표 2 놓침 1/3, 남 받음 표 1 0/1, 표 2 (0+1)/(1+1).
+        let now = bench.tally(e.rows[0], e).rates
+        expect("손 자료 지금 표", now.map(\.k) == [1, 0, 1, 1] && now.map(\.n) == [2, 1, 3, 2])
+        // (나) 0.45 그대로: 75° 를 받아 놓침 0. 지금과 짝지으면 주인 쪽 새로 받음 하나.
+        let multi = e.rows[3]
+        let f = BenchMath.flips(e.rows[0].ownerSays, multi.ownerSays)
+        expect("손 자료 여러 기준 표", multi.plan.key == "multi" && multi.miss == 0 && multi.accept == 0 && f.toTrue == 1 && f.toFalse == 0)
+        return (count, failed)
+    }
+
     /// voice.json 에서 견줄 때 읽는 것.
     private struct Saved: Decodable { var owner: [Float]? }
 
@@ -1106,8 +1182,9 @@ extension VoiceBench {
     /// 둘째 부분은 실제 Voice 를 만들어 등록, 판정, 미리 가리기를 돌리고 도구의 계산과 견준다. Voice.swift 끝의 사본들이 원본과 같은 값을 내는지 보는 것이다.
     /// 둘째 부분은 LIPSYNC_GUIDES 가 바깥에서 주어졌고, 그 폴더가 녹음 폴더 아래의 빈 폴더일 때만 돈다. 사용자의 실제 voice.json 에는 닿을 수 없다.
     static func selfCheck(root: URL) async -> Never {
-        let math = BenchMath.check()
-        print("셈 점검: \(math.count)개 가운데 틀림 \(math.failed.count)개")
+        let plain = BenchMath.check(), wired = wiringCheck()
+        let math = (count: plain.count + wired.count, failed: plain.failed + wired.failed)
+        print("셈 점검: \(math.count)개 가운데 틀림 \(math.failed.count)개 (셈 \(plain.count)개, 손 자료로 본 짜임 \(wired.count)개)")
         for name in math.failed { print("  틀림: \(name)") }
         guard let given = ProcessInfo.processInfo.environment["LIPSYNC_GUIDES"] else {
             print("앱과의 견줌: 건너뜀 (LIPSYNC_GUIDES 를 녹음 폴더 아래의 빈 폴더로 주면 실제 등록, 판정, 미리 가리기와 견준다)")
@@ -1159,11 +1236,16 @@ extension VoiceBench {
         // 하나, 등록: 시간순 주인 덩어리를 실제 enroll 에 차례로 넣는다.
         voice.enroll(true)
         var took: [Int] = [], fed = 0, done = false
+        /// 넣은 덩어리마다 앱이 받았는지와, 넣을 때 앱이 이미 받아 둔 첫 문장. 문턱 사본이 어디까지 견줘졌는지 셀 때 쓴다.
+        var trail: [(i: Int, kept: Bool, first: Int?)] = []
         for i in owners {
             let before = voice.summary.enrolled ?? 0
+            let first = took.first
             let finished = voice.enroll(sound(i))
             fed += 1
-            if finished || (voice.summary.enrolled ?? 0) > before { took.append(i) }
+            let kept = finished || (voice.summary.enrolled ?? 0) > before
+            if kept { took.append(i) }
+            trail.append((i, kept, first))
             if finished { done = true; break }
         }
         let mine = bench.enroll(Array(owners.prefix(fed)), upTo: Voice.sentences.count, label: "3")
@@ -1219,6 +1301,46 @@ extension VoiceBench {
             let want: Voice.Who = bench.items[i].heads[0].map { BenchMath.owns(Voice.benchDistance(ref, $0), bench.limit) ? .owner : .other } ?? .tooShort
             mark(who == want, "\(place(i)): 앞 1.0초 미리 가리기 앱 \(who), 도구 \(want)")
         }
+
+        // 넷, 등록이 첫 문장과 먼 말을 버리는가. 주인 덩어리 하나 뒤에 주변의 1.5초 이상 덩어리를 넣어, 0.4 사본이 실제로 견줘지는 갈래를 지나게 한다.
+        // 앱의 주인은 이미 정해져 있고 enroll(true) 는 받아 둔 문장만 비운다. 끝나기 전에 enroll(false) 로 닫으므로 voice.json 은 바뀌지 않는다.
+        let head = mine.members[0]
+        if let far = bench.active.first(where: { bench.items[$0].kind == "ambient" && bench.enrollable[$0] }),
+           let a = bench.items[head].print, let b = bench.items[far].print {
+            voice.enroll(true)
+            _ = voice.enroll(sound(head))
+            let before = voice.summary.enrolled ?? 0
+            _ = voice.enroll(sound(far))
+            let kept = (voice.summary.enrolled ?? 0) > before
+            voice.enroll(false)
+            let d = Voice.benchDistance(a, b)
+            let want = d <= Voice.benchEnrollFar
+            mark(before == 1 && kept == want, String(format: "%@ 뒤의 %@: 등록 앱 %@, 도구 %@ (첫 문장과의 거리 %.4f)", place(head), place(far), kept ? "받음" : "버림", want ? "받음" : "버림", d))
+            trail.append((far, kept, head))
+        } else {
+            mark(nil, "주변 묶음에 1.5초 이상이고 특징이 유효한 덩어리가 없어 등록의 버림 갈래를 견주지 못함")
+        }
+
+        // 이번 자료가 문턱 사본을 얼마나 좁게 견줬는가. 앱의 받음과 버림 사이에 든 값이면 어떤 문턱이든 이번 견줌은 같음으로 나온다.
+        var keptFar: [Float] = [], droppedFar: [Float] = [], keptLong: [Double] = [], droppedLong: [Double] = []
+        for t in trail {
+            guard let p = bench.items[t.i].print else { continue }
+            let seconds = bench.items[t.i].seconds
+            if let f = t.first, let q = bench.items[f].print, seconds >= Voice.benchEnrollSeconds {
+                // 길이가 넉넉한 덩어리의 받음과 버림은 첫 문장과의 거리로 갈린 것이다.
+                let d = Voice.benchDistance(q, p)
+                if t.kept { keptFar.append(d) } else { droppedFar.append(d) }
+            }
+            // 첫 문장과 가깝거나 첫 문장이 아직 없는 덩어리의 받음과 버림은 길이로 갈린 것이다. 특징이 없는(1초 미만) 덩어리는 세지 않는다.
+            if t.first.flatMap({ f in bench.items[f].print.map { Voice.benchDistance($0, p) } }).map({ $0 <= Voice.benchEnrollFar }) ?? true {
+                if t.kept { keptLong.append(seconds) } else { droppedLong.append(seconds) }
+            }
+        }
+        func bound(_ x: Double?) -> String { x.map { String(format: "%.4f", $0) } ?? "없음" }
+        print(String(format: "  견줘진 범위: 거리 문턱(사본 %.2f)은 받은 것의 가장 큰 거리 %@ 초과, 버린 것의 가장 작은 거리 %@ 이하에서 앱과 같다",
+                     Voice.benchEnrollFar, bound(keptFar.max().map(Double.init)), bound(droppedFar.min().map(Double.init))))
+        print(String(format: "  견줘진 범위: 길이 문턱(사본 %.1f초)은 버린 것의 가장 긴 길이 %@초 초과, 받은 것의 가장 짧은 길이 %@초 이하에서 앱과 같다",
+                     Voice.benchEnrollSeconds, bound(droppedLong.max()), bound(keptLong.min())))
 
         try? FileManager.default.removeItem(at: file)
         print("앱과의 견줌: 같음 \(passed)개, 다름 \(failed)개, 견주지 못함 \(unknown)개")
