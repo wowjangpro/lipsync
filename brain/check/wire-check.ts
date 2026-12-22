@@ -35,6 +35,9 @@ const CUT = '시험으로 꾸민 끊긴 차례의 글'
 const PLAIN = '알겠어요. 더 할 것이 있을까요?'
 const FIXED = '시험으로 바로잡은 답'
 const UNSEEN = '결과를 따로 확인하지는 못했습니다'
+const PRESS = '{"rules":[{"region":{"x":0,"y":0,"width":10,"height":10},"key":"space"}]}'
+const LOOK = '{"rules":[{"region":{"x":0,"y":0,"width":10,"height":10}}]}'
+const RETURNED = '아직 돌리지 않았다'
 const screen = { text: '이 모니터의 앞쪽 앱: 메모 / 창: 새로운 메모\n[1] 글 칸 (400,300) 빈 메모' }
 interface Tap { role: string; text?: string; tool?: string; open?: boolean; init?: boolean; interrupt?: boolean; judged?: boolean; late?: boolean }
 interface Out { t: string; [k: string]: unknown }
@@ -409,6 +412,44 @@ await part('도는 차례에 단추를 누른 뒤 결과 전에 잊기로 대화
   const early = !b.taps().some((t) => t.role === 'assistant' && t.late)
   check('옛 차례의 결과보다 먼저 끝난 새 대화의 첫 답이 나감(renew 에서 표시를 내림)', early && b.says(PLAIN) === 2, `옛 결과보다 먼저 ${early}, 답 ${JSON.stringify(b.out().filter((m) => m.t === 'say'))}`)
   await b.until('옛 차례의 늦은 결과', () => b.taps().some((t) => t.role === 'assistant' && t.late), 4000)
+})
+
+// ---- 막힌 조작은 조작으로 세지 않음(항목 3 설계 3.4b) ----
+// 막힌 act·reflex 는 계획 담당을 깨우지 않고 감독이 볼 조작 수도 올리지 않는다. 그래서 그 차례 끝에 감독의 판정이 돌지 않는다.
+// 앱이 보낸 글은 막힘을 풀지 않으므로, 쉬는 중 정지 뒤 앱이 보낸 글의 차례로 막힌 조작을 만든다.
+
+const judges = (b: Awaited<ReturnType<typeof brain>>) => b.roleTexts('advisor').filter((t) => /^\[판정\]$/m.test(t)).length
+const plans = (b: Awaited<ReturnType<typeof brain>>) => b.roleTexts('planner').filter((t) => /^\[계획\]$/m.test(t)).length
+
+await part('막힌 act 는 조작으로 세지 않고 풀린 뒤의 act 는 셈', async () => {
+  const b = await brain('막힌셈')
+  b.write({ t: 'interrupt' })
+  await b.sleep(200)
+  await b.say(`[앱 알림] 시험으로 꾸민 소식 ⟦판정 act ${ACT}⟧`, { fromApp: true })
+  await b.sleep(300)
+  check('막힌 act 는 앱에 가지 않음(전제)', b.calls('act') === 0 && b.toolText('act').includes(BLOCKED), b.toolText('act'))
+  check('막힌 act 뒤 차례 끝에 감독의 판정이 돌지 않음(감독이 볼 조작 수가 그대로)', b.judged() === 1 && judges(b) === 0, `끝내기 훅 ${b.judged()}번, 판정 ${judges(b)}번`)
+  check('막힌 act 로 계획 담당을 깨우지 않음', plans(b) === 0, `계획 담당이 받은 글 ${plans(b)}개`)
+  await b.say(`다시 해 줘 ⟦판정 act ${ACT}⟧`)
+  await b.sleep(300)
+  check('풀린 뒤의 act 는 셈(판정이 돌고 계획 담당이 깨워짐)', b.calls('act') === 1 && judges(b) === 1 && plans(b) === 1, `act ${b.calls('act')}개, 판정 ${judges(b)}번, 계획 담당 ${plans(b)}개`)
+})
+
+await part('막힌 reflex 는 돌려보내지 않고 조작으로 세지 않음, 풀린 뒤의 reflex 는 셈', async () => {
+  const b = await brain('막힌반사')
+  b.write({ t: 'interrupt' })
+  await b.sleep(200)
+  await b.say(`[앱 알림] 시험으로 꾸민 소식 ⟦판정 reflex ${PRESS}⟧`, { fromApp: true })
+  const pressed = b.toolText('reflex')
+  check('막힌 동안 누르는 reflex 는 돌려보내지 않고 막힘의 결과를 돌려줌(막힘을 먼저 읽음)', pressed.includes(BLOCKED) && !pressed.includes(RETURNED), pressed)
+  await b.say(`[앱 알림] 시험으로 꾸민 다른 소식 ⟦판정 reflex ${LOOK}⟧`, { fromApp: true })
+  await b.sleep(300)
+  check('막힌 reflex 는 앱에 가지 않음(전제)', b.calls('reflex') === 0 && b.toolText('reflex').includes(BLOCKED), b.toolText('reflex'))
+  check('막힌 reflex 뒤 차례 끝에 감독의 판정이 돌지 않음', b.judged() === 2 && judges(b) === 0, `끝내기 훅 ${b.judged()}번, 판정 ${judges(b)}번`)
+  check('막힌 reflex 로 계획 담당을 깨우지 않음', plans(b) === 0, `계획 담당이 받은 글 ${plans(b)}개`)
+  await b.say(`다시 해 줘 ⟦판정 reflex ${LOOK}⟧`)
+  await b.sleep(300)
+  check('풀린 뒤의 reflex 는 셈(앱에 가고 판정이 돌고 계획 담당이 깨워짐)', b.calls('reflex') === 1 && judges(b) === 1 && plans(b) === 1, `reflex ${b.calls('reflex')}개, 판정 ${judges(b)}번, 계획 담당 ${plans(b)}개`)
 })
 
 // ---- 정지 전에 시각이 된 일정 ----
