@@ -7,7 +7,7 @@ root="${0:A:h:h}"
 (cd "$root/brain" && npm ci --silent && npm run --silent check && npm run --silent judge-check && npm run --silent exit-check)
 # 승인을 기다리는 중의 말을 다루는 규칙(목소리 갈래, 물음 번호, 섞인 덩어리)이 틀어진 채로는 묶음을 만들지 않는다. 소리 파일 없이 값만 넣는 점검이라 마이크도 화면도 쓰지 않는다.
 (cd "$root/app" && swift build -c release && ./.build/release/Lipsync --approve-check | grep -E '^(실패|점검 )')
-# 같은 점검을 소리로도 돌린다(섞인 덩어리, 짧은 꼬리, 주인의 두 마디 대답). 소리는 저장소 밖 임시 폴더에 지어 쓰고 지운다. 목소리나 목소리 구분 모델이 없으면 멈춘다.
+# 같은 점검을 소리로도 돌린다(섞인 덩어리, 짧은 꼬리, 주인의 두 마디 대답). 소리는 저장소 밖 임시 폴더에 지어 쓰고 지운다. 목소리가 없거나 목소리 구분 모델을 준비하지 못하면(없으면 먼저 내려받는다) 멈춘다.
 "$root/scripts/approve-voices.sh" "$root/app/.build/release/Lipsync"
 # 목소리 정확도 분석 도구의 셈 점검. 녹음도 모델도 쓰지 않는 부분만 돌린다(LIPSYNC_GUIDES 를 비워 앱과의 견줌은 건너뜀). 녹음 폴더 자리에는 빈 임시 폴더를 주고 지운다.
 bench=$(mktemp -d "${TMPDIR:-/tmp}/lipsync-bench.XXXXXX")
