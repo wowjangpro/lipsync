@@ -159,16 +159,14 @@ if let path = value("--transcribe") {
                 let picked = Int(sign.dropFirst())
                 let path = String(name.dropLast(tail.count))
                 print("\n== \(URL(filePath: path).lastPathComponent)\(heed ? " (받아들임 알림)" : "")\(picked.map { " (지목 \($0))" } ?? "")\(named ? " (이름을 부른 말)" : "")")
-                ears.onUtterance = { heard, _ in
+                @MainActor func hear(_ heard: String, clip: [Float], pieces: [Ears.Piece], late: Double) {
                     let text = named ? Prefs.callName + " " + heard : heard
-                    let late = Date().timeIntervalSince(ears.lastVoice)
-                    let clip = ears.lastClip
                     print(String(format: "  한 마디 (소리 끝난 뒤 %.2f초, 소리 %.2f초, 말소리 %.2f초): %@", late, Double(clip.count) / 16000, Double(Voice.voiced(clip[...]).count) / 16000, text))
-                    for p in ears.lastPieces {
+                    for p in pieces {
                         print(String(format: "    조각 %.2f~%.2f초: %@", Double(p.from) / 16000, Double(p.to) / 16000, p.text))
                     }
                     let began = Date()
-                    let ok = voice.accepts(clip, text: text, working: working, pieces: ears.lastPieces)
+                    let ok = voice.accepts(clip, text: text, working: working, pieces: pieces)
                     let took = Date().timeIntervalSince(began) * 1000
                     for p in voice.heardParts {
                         print(String(format: "    판정 %@ (말소리 %.1f초, 거리 %@): %@", p.label, p.seconds, p.distance.map { String(format: "%.2f", $0) } ?? "-", p.text))
@@ -196,7 +194,22 @@ if let path = value("--transcribe") {
                     }
                     if later { held.append(tell) } else { tell() }
                 }
-                try await ears.play(file: URL(filePath: path))
+                // 시험 파일 옆에 "파일.cuts"(줄마다 "시작초|글")가 있으면 받아쓰기 대신 그 경계로 조각을 지어 파일 전체를 한 마디로 넣는다.
+                // 받아쓰기가 만들어 주지 않는 조각 꼴을 점검하려는 것이다. 제품 경로는 이 길을 쓰지 않는다.
+                if let cuts = try? String(contentsOfFile: path + ".cuts", encoding: .utf8) {
+                    let clip = try samples(path)
+                    let marks = cuts.split(separator: "\n").compactMap { line -> (Int, String)? in
+                        let f = line.split(separator: "|", maxSplits: 1)
+                        guard f.count == 2, let at = Double(f[0].trimmingCharacters(in: .whitespaces)) else { return nil }
+                        return (min(clip.count, Int(at * 16000)), String(f[1]))
+                    }
+                    let pieces = marks.indices.map { Ears.Piece(text: marks[$0].1, from: marks[$0].0, to: $0 + 1 < marks.count ? marks[$0 + 1].0 : clip.count) }
+                    print("  (받아쓰기 대신 주어진 경계로 조각을 지음)")
+                    hear(marks.map(\.1).joined(), clip: clip, pieces: pieces, late: 0)
+                } else {
+                    ears.onUtterance = { heard, _ in hear(heard, clip: ears.lastClip, pieces: ears.lastPieces, late: Date().timeIntervalSince(ears.lastVoice)) }
+                    try await ears.play(file: URL(filePath: path))
+                }
             }
             held.forEach { $0() }
         } catch { print("실패: \(error.localizedDescription)"); exit(1) }
