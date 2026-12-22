@@ -31,6 +31,8 @@ const UNSURE = '(마이크로 들린 말이다. 듣는 담당이 당신에게 �
 const HEEDED = '(듣는 담당이 당신에게 한 말로 가렸다.)'
 const BLOCKED = '사용자가 정지 단추나 멈추라는 말로 멈춘 뒤라 이 조작은 하지 않았다'
 const ACT = '{"steps":[{"action":"key","key":"space"}],"risky":""}'
+const CUT = '시험으로 꾸민 끊긴 차례의 글'
+const PLAIN = '알겠어요. 더 할 것이 있을까요?'
 const screen = { text: '이 모니터의 앞쪽 앱: 메모 / 창: 새로운 메모\n[1] 글 칸 (400,300) 빈 메모' }
 interface Tap { role: string; text?: string; tool?: string; open?: boolean; init?: boolean; interrupt?: boolean }
 interface Out { t: string; [k: string]: unknown }
@@ -114,6 +116,7 @@ async function brain(name: string, opts: { home?: string; schedule?: object[]; e
     toolText: (tool: string) => taps().filter((t) => t.tool === tool).at(-1)?.text ?? '',
     roleTexts: (role: string) => taps().filter((t) => t.role === role && t.text && !t.tool).map((t) => t.text!),
     interrupts: () => taps().filter((t) => t.role === 'assistant' && t.interrupt).length,
+    says: (part: string) => out.filter((m) => m.t === 'say' && String(m.text).includes(part)).length,
     inits: () => taps().filter((t) => t.role === 'assistant' && t.init).length,
     bodies: () => bodies().length,
     schedule: (): { id: number }[] => { try { return JSON.parse(readFileSync(join(guides, 'schedule.json'), 'utf8')) } catch { return [] } },
@@ -267,6 +270,8 @@ await part('정지 앞에 받아 인수인계 동안 미룬 말', async () => {
   await b.interrupt(false)
   await b.until('미뤘던 말의 act', () => b.toolTexts('act').length >= 1)
   check('인수인계 동안 미뤘던 정지 앞 말은 풀지 않음(act 막힘)', b.calls('act') === 0 && b.toolText('act').includes(BLOCKED), b.toolText('act'))
+  await b.until('새 대화의 첫 답', () => b.says(PLAIN) >= 1)
+  check('인수인계 차례에 단추가 눌렸어도 새 대화의 첫 답은 나감(끊긴 차례 표시가 남지 않음)', b.says(PLAIN) >= 1)
 })
 
 await part('정지 때 돌던 차례의 결과까지 풀기를 미룸', async () => {
@@ -286,6 +291,55 @@ await part('정지 때 돌던 차례가 결과 없이 오류로 끝남', async (
   await b.interrupt()
   await b.say(`새 일 해 줘 ⟦act ${ACT}⟧`)
   check('오류로 끝난 차례도 끝난 것으로 쳐 새 말로 풀리고 act 가 앱에 감(오류 처리의 차례 끝)', b.calls('act') === 1, `act 요청 ${b.calls('act')}개, 돌아온 글: ${b.toolText('act')}`)
+  check('단추로 끊긴 차례가 오류로 끝난 뒤 새 대화의 첫 답은 나감(오류 처리에서 표시를 내림)', b.says(PLAIN) === 1, `답 ${b.says(PLAIN)}번`)
+})
+
+// ---- 정지 단추로 끊긴 차례의 글(B0) ----
+
+await part('단추로 끊긴 차례의 글은 답으로 내보내지 않음', async () => {
+  const b = await brain('끊긴글')
+  await b.say('일 해 줘 ⟦글대기⟧', { hold: true })
+  await b.interrupt()
+  check('단추로 끊긴 차례의 쥔 글을 앱에 답으로 보내지 않음', b.says(CUT) === 0, `${b.says(CUT)}번 보냄`)
+  await b.say('빨리 잡아.', { spoken: true })
+  const heard = b.roleTexts('listener').filter((t) => t.includes('[들린 말]')).at(-1) ?? ''
+  check('그 글이 비서의 마지막 답으로 듣는 담당에게 가지 않음(기록에 남기지 않음)', heard.includes('빨리 잡아.') && !heard.includes(CUT), heard)
+  check('그다음 보통 차례의 답은 나감', b.says(PLAIN) >= 1)
+})
+
+await part('멈춤 낱말로 끊긴 차례에 단추도 눌림', async () => {
+  const b = await brain('멈춤단추')
+  await b.say('일 해 줘 ⟦글대기⟧', { hold: true })
+  b.write({ t: 'user', text: '그만해', screen, fromApp: false, halted: true })
+  await b.sleep(100)
+  b.write({ t: 'interrupt' })
+  await b.until('멈춤 낱말 차례의 답', () => b.says(PLAIN) >= 1)
+  check('끊긴 차례의 글은 나가지 않음', b.says(CUT) === 0)
+  check('이어 넘긴 멈춤 낱말에 대한 답은 나감(표시를 결과 처리 맨 앞에서 내림)', b.says(PLAIN) === 1, `답 ${b.says(PLAIN)}번`)
+})
+
+await part('도는 차례가 없을 때 단추', async () => {
+  const b = await brain('쉬는단추')
+  b.write({ t: 'interrupt' })
+  await b.sleep(200)
+  await b.say('지금 뭐 해?')
+  check('도는 차례 없이 단추를 눌러도 다음 차례의 답은 나감(표시를 세우지 않음)', b.says(PLAIN) === 1, `답 ${b.says(PLAIN)}번`)
+})
+
+await part('말을 넘겼으나 차례 시작 알림이 오기 전에 단추', async () => {
+  const b = await brain('시작전단추')
+  await b.say('일 해 줘 ⟦늦은시작⟧', { hold: true })
+  await b.interrupt()
+  check('차례 시작 알림 전이라도 답을 기다리는 말이 있으면 끊긴 차례로 보아 그 글을 보내지 않음', b.says('늦게 시작한 차례의 글') === 0, `${b.says('늦게 시작한 차례의 글')}번 보냄`)
+})
+
+await part('단추로 끊긴 차례가 주고받기 한도에 닿은 결과로 끝남', async () => {
+  const b = await brain('한도')
+  await b.say('일 해 줘 ⟦한도대기⟧', { hold: true })
+  await b.interrupt()
+  await b.sleep(300)
+  check('한도 결과여도 끊긴 차례의 글과 마무리 말을 보내지 않음', b.says(CUT) === 0 && b.says('너무 오래') === 0 && b.out().filter((m) => m.t === 'say').length === 0, JSON.stringify(b.out().filter((m) => m.t === 'say')))
+  check('마무리 말을 쓰게 하는 감독 부름도 하지 않음', !b.roleTexts('advisor').some((t) => t.includes('[마무리]')))
 })
 
 // ---- 정지 전에 시각이 된 일정 ----
