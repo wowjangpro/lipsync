@@ -1116,8 +1116,9 @@ extension VoiceBench {
         // Voice 는 만들어질 때 voice.json 을 읽고, 그 자리는 처음 쓰일 때 한 번 정해진다. 그래서 아래 조건을 Voice 를 만들기 전에 본다.
         let guides = VoiceTools.real(URL(filePath: given)), home = VoiceTools.real(root)
         var isFolder: ObjCBool = false
-        guard guides.path.hasPrefix(home.path + "/") else { VoiceTools.fail("LIPSYNC_GUIDES(\(given)) 가 녹음 폴더 아래가 아니라 앱과의 견줌을 돌리지 않음") }
+        // 있는 폴더인지 먼저 본다. 없는 경로는 심볼릭 링크가 풀리지 않아(/tmp 와 /private/tmp) 아래인지 견줄 수 없다.
         guard FileManager.default.fileExists(atPath: guides.path, isDirectory: &isFolder), isFolder.boolValue else { VoiceTools.fail("LIPSYNC_GUIDES(\(given)) 폴더가 없어 앱과의 견줌을 돌리지 않음. 빈 폴더를 만들어 준다") }
+        guard guides.path.hasPrefix(home.path + "/") else { VoiceTools.fail("LIPSYNC_GUIDES(\(given)) 가 녹음 폴더 아래가 아니라 앱과의 견줌을 돌리지 않음") }
         guard let inside = try? FileManager.default.contentsOfDirectory(atPath: guides.path), inside.isEmpty else { VoiceTools.fail("LIPSYNC_GUIDES(\(given)) 가 빈 폴더가 아니라 앱과의 견줌을 돌리지 않음") }
         guard math.failed.isEmpty else { exit(1) }
 
