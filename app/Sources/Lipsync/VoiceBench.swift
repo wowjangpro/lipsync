@@ -1336,11 +1336,16 @@ extension VoiceBench {
                 if t.kept { keptLong.append(seconds) } else { droppedLong.append(seconds) }
             }
         }
-        func bound(_ x: Double?) -> String { x.map { String(format: "%.4f", $0) } ?? "없음" }
-        print(String(format: "  견줘진 범위: 거리 문턱(사본 %.2f)은 받은 것의 가장 큰 거리 %@ 초과, 버린 것의 가장 작은 거리 %@ 이하에서 앱과 같다",
-                     Voice.benchEnrollFar, bound(keptFar.max().map(Double.init)), bound(droppedFar.min().map(Double.init))))
-        print(String(format: "  견줘진 범위: 길이 문턱(사본 %.1f초)은 버린 것의 가장 긴 길이 %@초 초과, 받은 것의 가장 짧은 길이 %@초 이하에서 앱과 같다",
-                     Voice.benchEnrollSeconds, bound(droppedLong.max()), bound(keptLong.min())))
+        /// 아래쪽 끝과 위쪽 끝. 한쪽이 없으면 그쪽은 이번 자료로 견줘지지 않은 것이다.
+        func range(_ lo: Double?, _ hi: Double?, _ unit: String, low: String, high: String) -> String {
+            let a = lo.map { String(format: "\(low) %.4f\(unit) 초과", $0) } ?? "\(low.split(separator: " ")[0]) 것이 없어 아래쪽 끝은 견줘지지 않음"
+            let b = hi.map { String(format: "\(high) %.4f\(unit) 이하", $0) } ?? "\(high.split(separator: " ")[0]) 것이 없어 위쪽 끝은 견줘지지 않음"
+            return a + ", " + b
+        }
+        print(String(format: "  견줘진 범위: 거리 문턱(사본 %.2f): ", Voice.benchEnrollFar)
+              + range(keptFar.max().map(Double.init), droppedFar.min().map(Double.init), "", low: "받은 것의 가장 큰 거리", high: "버린 것의 가장 작은 거리") + ". 이 범위 안의 문턱이면 이번 견줌은 같음으로 나온다")
+        print(String(format: "  견줘진 범위: 길이 문턱(사본 %.1f초): ", Voice.benchEnrollSeconds)
+              + range(droppedLong.max(), keptLong.min(), "초", low: "버린 것의 가장 긴 길이", high: "받은 것의 가장 짧은 길이") + ". 이 범위 안의 문턱이면 이번 견줌은 같음으로 나온다")
 
         try? FileManager.default.removeItem(at: file)
         print("앱과의 견줌: 같음 \(passed)개, 다름 \(failed)개, 견주지 못함 \(unknown)개")
