@@ -3,8 +3,8 @@
 set -euo pipefail
 root="${0:A:h:h}"
 "$root/scripts/make-signing-cert.sh"
-# 승인 대답 판정을 합치는 규칙이나 두뇌가 끝나는 길이 틀어진 채로는 묶음을 만들지 않는다. 모델도 화면도 쓰지 않는 점검이다.
-(cd "$root/brain" && npm ci --silent && npm run --silent check && npm run --silent judge-check && npm run --silent exit-check)
+# 승인 대답 판정을 합치는 규칙, 두뇌가 끝나는 길, 멈춘 사실과 들린 말의 덧붙임이 틀어진 채로는 묶음을 만들지 않는다. 모델도 화면도 쓰지 않는 점검이다.
+(cd "$root/brain" && npm ci --silent && npm run --silent check && npm run --silent judge-check && npm run --silent exit-check && npm run --silent stop-check)
 # 승인을 기다리는 중의 말을 다루는 규칙(목소리 갈래, 물음 번호, 섞인 덩어리)이 틀어진 채로는 묶음을 만들지 않는다. 소리 파일 없이 값만 넣는 점검이라 마이크도 화면도 쓰지 않는다.
 (cd "$root/app" && swift build -c release && ./.build/release/Lipsync --approve-check | grep -E '^(실패|점검 )')
 # 같은 점검을 소리로도 돌린다(섞인 덩어리, 짧은 꼬리, 주인의 두 마디 대답). 소리는 저장소 밖 임시 폴더에 지어 쓰고 지운다. 목소리 구분 모델은 없으면 먼저 내려받는다(처음 묶을 때 네트워크를 씀).
