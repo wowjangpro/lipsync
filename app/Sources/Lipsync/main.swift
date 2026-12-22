@@ -235,6 +235,7 @@ if let path = value("--transcribe") {
     // 나머지 파일 앞에 known: other: unsure: 를 붙이면 기준 목소리가 선 상태에서 그 판정이 나오는지도 본다.
     // 파일 옆에 "파일.cuts"(줄마다 "시작초|글")가 있으면 그 경계로 조각을 지어 넘긴다. 한 덩어리 안에서 목소리가 바뀌는 말을 넣는 길이다.
     // mixed: 를 붙이면 섞인 덩어리로 보고, 어느 상태에서도 확인된 목소리가 되지 않는지(말로 승인되지 않는지) 본다.
+    // heard: 를 붙이면 그 파일을 받아쓰기에 흘려 넣어, 나온 마디마다 받아쓰기가 지은 조각과 함께 넣는다(기준이 선 두 상태에서만). 받아쓴 글은 찍지 않는다.
     Task { @MainActor in
         var failed = 0, checked = 0
         func check(_ name: String, _ got: String, _ want: String) {
@@ -385,10 +386,11 @@ if let path = value("--transcribe") {
             guard voice.summary.ready else { print("목소리 구분 모델 준비 안 됨"); exit(1) }
             do {
                 let base = try files.prefix(3).map { (URL(filePath: $0).lastPathComponent, try samples($0)) }
-                let rest: [(name: String, want: Voice.Speaker?, mixed: Bool, clip: [Float], pieces: [Ears.Piece])] = try files.dropFirst(3).map { arg in
+                let rest: [(name: String, want: Voice.Speaker?, mixed: Bool, clip: [Float], pieces: [Ears.Piece], heard: String?)] = try files.dropFirst(3).map { arg in
                     let want: Voice.Speaker? = arg.hasPrefix("known:") ? .known : arg.hasPrefix("other:") ? .other : arg.hasPrefix("unsure:") ? .unsure : nil
                     let mixed = arg.hasPrefix("mixed:")
-                    let path = want == nil && !mixed ? arg : String(arg[arg.index(after: arg.firstIndex(of: ":")!)...])
+                    let heard = arg.hasPrefix("heard:")
+                    let path = want == nil && !mixed && !heard ? arg : String(arg[arg.index(after: arg.firstIndex(of: ":")!)...])
                     let clip = try samples(path)
                     // 받아쓰기 대신 주어진 경계로 조각을 짓는다. --mix-check 와 같은 꼴이다.
                     var pieces: [Ears.Piece] = []
@@ -400,25 +402,42 @@ if let path = value("--transcribe") {
                         }
                         pieces = marks.indices.map { Ears.Piece(text: marks[$0].1, from: marks[$0].0, to: $0 + 1 < marks.count ? marks[$0 + 1].0 : clip.count) }
                     }
-                    return (URL(filePath: path).lastPathComponent + (pieces.isEmpty ? "" : "(조각 \(pieces.count))"), want, mixed, clip, pieces)
+                    return (URL(filePath: path).lastPathComponent + (pieces.isEmpty ? "" : "(조각 \(pieces.count))"), want, mixed, clip, pieces, heard ? path : nil)
                 }
                 /// 승인을 기다리는 중에 이 소리가 들린 것처럼 넣고, 목소리 판정과 감독의 판정마다의 결과를 적는다. sure 면 기준이 선 상태라 붙여 준 기대와 견준다.
                 @MainActor func hear(_ v: Voice, _ state: String, _ name: String, _ clip: [Float], pieces: [Ears.Piece] = [], want: Voice.Speaker?, mixed: Bool = false) {
-                    // 승인을 기다리는 동안은 일하는 중으로 치지 않는다(Controller 의 working 은 물음이 떠 있으면 거짓).
-                    let passed = v.accepts(clip, text: pieces.isEmpty ? "시험" : pieces.map(\.text).joined(), working: false, pieces: pieces)
+                    // 승인을 기다리는 동안은 일하는 중으로 치지 않는다(Controller 의 working 은 물음이 떠 있으면 거짓). 승인을 기다리는 중으로 넣는다.
+                    let heard = Date()
+                    let passed = v.accepts(clip, text: pieces.isEmpty ? "시험" : pieces.map(\.text).joined(), working: false, pieces: pieces, asking: true)
+                    let spent = Date().timeIntervalSince(heard) * 1000
                     let t = Date()
                     // Controller 와 같은 길로 목소리를 정한다.
                     var a = Approval()
                     a.opened()
                     let who = a.heard(typed: false, spoken: true, mixed: { v.heardMixed }, last: { v.lastSpeaker() })?.voice ?? .other
+                    // 승인 대기 중의 조각 확인이 없었다면 어떻게 답했을지(점검용 비교).
+                    var b = Approval()
+                    b.opened()
+                    let without = b.heard(typed: false, spoken: true, mixed: { v.heardMixed }, last: { v.lastSpeaker(pieces: false) })?.voice ?? .other
                     let took = Date().timeIntervalSince(t) * 1000
                     let results = ([true, false, nil] as [Bool?]).map { "\(word($0)) → \(outcome(who, $0))" }.joined(separator: ", ")
-                    print(String(format: "%@ | %@ | %.2f초 | 넘겨받음 %@ | 섞임 %@ | 목소리 %@ (%.2fms) | %@", state, name, Double(clip.count) / 16000, passed ? "예" : "아니오", v.heardMixed ? "예" : "아니오", Approval.name(who), took, results))
+                    print(String(format: "%@ | %@ | %.2f초 | 넘겨받음 %@ | 섞임 %@ | 조각 확인 못함 %@ | 목소리 %@ (%.2fms) | accepts %.0fms 가운데 승인 대기 조각 확인 %.0fms | 조각 확인 없었으면 %@ | %@", state, name, Double(clip.count) / 16000, passed ? "예" : "아니오", v.heardMixed ? "예" : "아니오", v.heardUnconfirmed ? "예" : "아니오", Approval.name(who), took, spent, v.heardTally.ask, Approval.name(without), results))
+                    // 조각을 따로 재느라 대답이 늦어지는 것은 1초 안이어야 한다.
+                    check("\(state): \(name) 의 승인 대기 조각 확인이 1초 안", v.heardTally.ask < 1000 ? "1초 안" : String(format: "%.0fms", v.heardTally.ask), "1초 안")
                     if let want { check("\(state): \(name) 의 목소리", Approval.name(who), Approval.name(want)) }
                     if mixed { check("\(state): \(name) (섞인 덩어리) 의 목소리가 확인됨이 아님", who == .known ? "확인됨" : "확인되지 않음", "확인되지 않음") }
                     check("\(state): \(name) 은 확인된 목소리일 때만 승인", who != .known && outcome(who, true) == "승인함" ? "확인되지 않았는데 승인" : "맞음", "맞음")
                     // 한 덩어리 안에서 목소리가 바뀐 말은 주인 목소리 조각이 있어도 말로 승인하지 않는다.
                     check("\(state): \(name) 이 섞인 덩어리면 말로 승인하지 않음", v.heardMixed && outcome(who, true) == "승인함" ? "섞였는데 승인" : "맞음", "맞음")
+                }
+                /// heard: 파일이면 받아쓰기에 흘려 넣어 마디마다, 아니면 그대로 넣는다.
+                @MainActor func feed(_ v: Voice, _ state: String, _ r: (name: String, want: Voice.Speaker?, mixed: Bool, clip: [Float], pieces: [Ears.Piece], heard: String?)) async throws {
+                    guard let path = r.heard else { return hear(v, state, r.name, r.clip, pieces: r.pieces, want: r.want, mixed: r.mixed) }
+                    let ears = Ears()
+                    var got: [(clip: [Float], pieces: [Ears.Piece])] = []
+                    ears.onUtterance = { _, _ in got.append((ears.lastClip, ears.lastPieces)) }
+                    try await ears.play(file: URL(filePath: path))
+                    for (i, g) in got.enumerated() { hear(v, state, "\(r.name)#\(i + 1)(조각 \(g.pieces.count))", g.clip, pieces: g.pieces, want: nil) }
                 }
                 var uid = 0
                 @MainActor func began(_ v: Voice, _ clip: [Float], working: Bool, heeded: Bool?) {
@@ -432,21 +451,21 @@ if let path = value("--transcribe") {
                 _ = voice.handle(["action": "relearn"])
                 voice.taskEnded()
                 hear(voice, "기준 없음", base[0].0, base[0].1, want: .unsure)
-                for r in rest { hear(voice, "기준 없음", r.name, r.clip, pieces: r.pieces, want: .unsure, mixed: r.mixed) }
+                for r in rest where r.heard == nil { hear(voice, "기준 없음", r.name, r.clip, pieces: r.pieces, want: .unsure, mixed: r.mixed) }
 
                 print("== 무른 기준만 있는 상태 (일하는 도중 받아들여진 말에서 선 기준)")
                 // 앞 말이 가려지는 중에 일하는 도중 들린 말이 받아들여지면, 그 목소리가 무른 기준이 된다.
                 began(voice, base[0].1, working: false, heeded: nil)
                 began(voice, base[1].1, working: true, heeded: true)
                 hear(voice, "무른 기준", base[2].0, base[2].1, want: .unsure)
-                for r in rest { hear(voice, "무른 기준", r.name, r.clip, pieces: r.pieces, want: .unsure, mixed: r.mixed) }
+                for r in rest where r.heard == nil { hear(voice, "무른 기준", r.name, r.clip, pieces: r.pieces, want: .unsure, mixed: r.mixed) }
                 voice.verdict(uid - 1, heeded: false)
                 voice.taskEnded()
 
                 print("== 익히는 중이고 일을 시킨 목소리가 있는 상태 (\(base[0].0) 이 일을 시작한 말)")
                 began(voice, base[0].1, working: false, heeded: true)
                 hear(voice, "일을 시킨 목소리", base[1].0, base[1].1, want: nil)
-                for r in rest { hear(voice, "일을 시킨 목소리", r.name, r.clip, pieces: r.pieces, want: r.want, mixed: r.mixed) }
+                for r in rest { try await feed(voice, "일을 시킨 목소리", r) }
                 _ = voice.accepts(base[1].1, text: "시험", working: false)
                 voice.clear()
                 check("일을 시킨 목소리: \(base[1].0) 을 넣은 뒤 목소리 없는 말이 들어옴", Approval.name(voice.lastSpeaker()), Approval.name(.unsure))
@@ -456,7 +475,13 @@ if let path = value("--transcribe") {
                 voice.enroll(true)
                 for (n, c) in base { print("등록 \(n): 끝남 \(voice.enroll(c)), 상태 \(voice.summary.mode)") }
                 check("주인 등록", voice.summary.mode, "locked")
-                for r in rest { hear(voice, "주인 정해짐", r.name, r.clip, pieces: r.pieces, want: r.want, mixed: r.mixed) }
+                // 승인을 기다리는 중에 들린 말로 주인 목소리가 흐르는지 보인다. 등록 파일과 other: 파일의 주인 목소리와의 거리를 앞뒤로 찍는다(판정은 하지 않음).
+                let watched = [(base[0].0, base[0].1)] + rest.filter { $0.want == .other && $0.heard == nil }.map { ($0.name, $0.clip) }
+                let drift = { watched.map { w in "\(w.0) \(voice.ownerDistance(w.1).map { String(format: "%.2f", $0) } ?? "-")" }.joined(separator: ", ") }
+                let before = drift()
+                for r in rest { try await feed(voice, "주인 정해짐", r) }
+                print("주인 목소리와의 거리, 이 상태의 말을 넣기 전: \(before)")
+                print("주인 목소리와의 거리, 넣은 뒤: \(drift())")
                 _ = voice.accepts(base[0].1, text: "시험", working: false)
                 voice.clear()
                 check("주인 정해짐: \(base[0].0) 을 넣은 뒤 목소리 없는 말이 들어옴", Approval.name(voice.lastSpeaker()), Approval.name(.unsure))
@@ -464,12 +489,12 @@ if let path = value("--transcribe") {
                 print("== 목소리 구분 모델이 없는 상태 (주인은 남아 있음)")
                 let cold = Voice()
                 hear(cold, "모델 없음", base[0].0, base[0].1, want: .unsure)
-                for r in rest { hear(cold, "모델 없음", r.name, r.clip, pieces: r.pieces, want: .unsure, mixed: r.mixed) }
+                for r in rest where r.heard == nil { hear(cold, "모델 없음", r.name, r.clip, pieces: r.pieces, want: .unsure, mixed: r.mixed) }
 
                 print("== 목소리 가리기를 꺼 둔 상태 (주인은 남아 있음)")
                 _ = voice.handle(["action": "off"])
                 hear(voice, "꺼 둠", base[0].0, base[0].1, want: .unsure)
-                for r in rest { hear(voice, "꺼 둠", r.name, r.clip, pieces: r.pieces, want: .unsure, mixed: r.mixed) }
+                for r in rest where r.heard == nil { hear(voice, "꺼 둠", r.name, r.clip, pieces: r.pieces, want: .unsure, mixed: r.mixed) }
             } catch { print("실패: \(error.localizedDescription)"); exit(1) }
         } else if !files.isEmpty {
             print("소리 파일은 기준 목소리 셋과 넣어 볼 파일 하나 이상을 주어야 한다")
