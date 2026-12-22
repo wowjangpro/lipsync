@@ -102,6 +102,7 @@ export function set(id: number, patch: Partial<Pick<Todo, 'what' | 'asked' | 'st
 
 export const pending = () => items.filter(open)
 export const keeping = () => items.find((t) => t.state === 'keep')
+export const byId = (id: number) => items.find((t) => t.id === id)
 
 /** 계속하는 일에 마감이 있으면 지금 얼마나 남았는지. 조작 결과에 붙여 비서가 때를 알게 한다. */
 export function deadline(): string {

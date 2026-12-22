@@ -610,6 +610,70 @@ await part('처음 하는 일은 돌려보내고 그때 계획 담당을 깨움(
   check('돌려보낼 때 계획 담당을 깨움', plans(b) === 1, `계획 담당이 받은 살피기 ${plans(b)}개`)
 })
 
+// ---- 번호로 다시 열며 목표를 바꿀 때(항목 3 설계 3.4e) ----
+
+const GOALLINE = (b: Brain) => b.errors.filter((l) => l.startsWith('계속하는 일의 목표:')).length
+/** 할 일 목록을 도구 결과로 받아 본다(끝냄이 아닌 새 항목 하나를 적음). */
+async function listOf(b: Brain) {
+  await b.say('⟦todo {"items":[{"what":"시험으로 목록 보기","state":"later"}]}⟧')
+  return b.toolText('todo')
+}
+
+await part('번호와 다른 목표로 다시 열면 목표를 고치고 이어받지 않음', async () => {
+  const b = await brain('목표바꿈')
+  await keptWithPlan(b, '시험으로 꾸민 일 하기')
+  await idleStop(b)
+  const lines = GOALLINE(b), before = plans(b)
+  await b.say('1500점 될 때까지 다시 해 줘 ⟦keep {"id":1,"what":"시험으로 꾸민 다른 목표 하기"}⟧')
+  await b.sleep(300)
+  const text = b.toolText('keep')
+  check('돌려주는 글에 다시 엶, 고친 목표, 첫 계획이 아직 없음', text.includes('계속하는 일 [1] 을 다시 열었다.') && text.includes('목표를 "시험으로 꾸민 다른 목표 하기" 로 고쳤다.') && text.includes('첫 계획이 아직 없고 계획 담당이 살피고 있다.'), text)
+  check('목표를 고쳤을 때 목표 기록 줄을 찍음', GOALLINE(b) === lines + 1, `목표 줄 ${lines} → ${GOALLINE(b)}`)
+  check('계획 담당을 깨움', plans(b) > before, `살피기 ${before} → ${plans(b)}`)
+  await b.say(`눌러 ⟦reflex ${PRESS}⟧`)
+  check('이어받지 않아 첫 누르는 규칙이 돌려보내짐', b.calls('reflex') === 0 && b.toolText('reflex').includes(RETURNED), b.toolText('reflex'))
+  const list = await listOf(b)
+  check('목록의 목표와 목표를 정한 말이 바뀜', list.includes('[1] 멈출 때까지 계속하는 중: 시험으로 꾸민 다른 목표 하기') && list.includes('⇒ (목표를 바꾼 말) 1500점 될 때까지 다시 해 줘'), list)
+})
+
+await part('같은 목표나 목표 없이 다시 열면 지금처럼 이어받음', async () => {
+  const b = await brain('같은목표')
+  await keptWithPlan(b, '시험으로 꾸민 일 하기')
+  await idleStop(b)
+  const lines = GOALLINE(b)
+  await b.say('다시 해 줘 ⟦keep {"id":1,"what":"시험으로 꾸민 일 하기"}⟧')
+  const same = b.toolText('keep')
+  check('같은 목표: 다시 엶, 고치지 않았다(지금 목표와 같음), 이어받음', same.includes('계속하는 일 [1] 을 다시 열었다.') && same.includes('목표는 고치지 않았다(지금 목표와 같음).') && same.includes('계획 담당이 그 일의 마지막 계획을 이어받아 다시 살피고 있다.'), same)
+  check('고치지 않은 목표는 목표 기록 줄에 찍지 않고 고치지 않았다고 찍음', GOALLINE(b) === lines && b.errors.some((l) => l.startsWith('계속하는 일의 목표를 고치지 않음(지금 목표와 같음)')), `목표 줄 ${lines} → ${GOALLINE(b)}`)
+  await b.say(`눌러 ⟦reflex ${PRESS}⟧ ${PLAN()}`)
+  check('같은 목표: 첫 누르는 규칙이 돌려보내지지 않음', b.calls('reflex') === 1, b.toolText('reflex'))
+  await idleStop(b)
+  await b.say('계속해 ⟦keep {"id":1}⟧')
+  const bare = b.toolText('keep')
+  check('목표 없이: 다시 엶과 이어받음, 목표 이야기는 없음', bare.includes('계속하는 일 [1] 을 다시 열었다.') && bare.includes('이어받아 다시 살피고 있다') && !bare.includes('목표'), bare)
+})
+
+await part('앱이 시킨 차례에서 번호와 다른 목표로 다시 열면 목표를 고치지 않음', async () => {
+  const b = await brain('앱차례')
+  await keptWithPlan(b, '시험으로 꾸민 일 하기')
+  // 정지 뒤에는 앱이 시킨 다음 차례 글을 넘기지 않으므로(main.ts), todo 로 멈춘다.
+  await b.say('그만 ⟦todo {"items":[{"id":1,"state":"paused"}]}⟧')
+  await b.say('[앱 알림] 계속하는 일의 다음 차례다. ⟦keep {"id":1,"what":"시험으로 꾸민 다른 목표 하기"}⟧', { fromApp: true })
+  const text = b.toolText('keep')
+  check('돌려주는 글에 고치지 않았다는 것과 까닭(앱이 시킨 차례)', text.includes('목표는 고치지 않았다(앱이 시킨 차례).'), text)
+  const list = await listOf(b)
+  check('목록의 목표가 그대로', list.includes('[1] 멈출 때까지 계속하는 중: 시험으로 꾸민 일 하기'), list)
+})
+
+await part('order 로 다시 열면 그 번호의 일의 앞선 지시 뒤에 붙음', async () => {
+  const b = await brain('지시')
+  await b.say(`일 해 줘 ⟦keep {"what":"시험으로 꾸민 일 하기","order":"시험 지시 하나"}⟧`)
+  await idleStop(b)
+  await b.say('이렇게 해서 다시 ⟦keep {"id":1,"order":"시험 지시 둘"}⟧')
+  const list = await listOf(b)
+  check('앞선 지시가 지워지지 않고 새 지시가 뒤에 붙음', list.includes('도중에 덧붙인 지시: 시험 지시 하나 / 시험 지시 둘'), list)
+})
+
 // ---- 계속하는 일의 끝내기 확인(항목 3 설계 3.4d) ----
 // 꾸민 감독은 뜻풀이에 가장 최근 말의 표시대로 답한다. ⟦뜻목표⟧ 는 물음에 "이 일의 목표가 이루어졌는가" 가 있을 때만 예다.
 
