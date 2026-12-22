@@ -240,6 +240,11 @@ await part('정지 뒤 풀리지 않는 것과 풀리는 것', async () => {
   check('듣는 담당이 무시한 말과 앱이 보낸 글로는 풀리지 않음(act 막힘)', b.calls('act') === 0 && b.toolText('act').includes(BLOCKED), `act 요청 ${b.calls('act')}개, 돌아온 글: ${b.toolText('act')}`)
   await b.say('[앱 알림] 시험으로 꾸민 앱 소식 둘 ⟦look {}⟧', { fromApp: true })
   check('막힌 동안에도 보기(look)는 앱에 감', b.calls('look') === 1, `look 요청 ${b.calls('look')}개`)
+  // 빠른 규칙(reflex)과 지켜보기(watch)도 맥을 바꾸거나 뒤에서 스스로 움직이게 하므로 막는다.
+  await b.say('[앱 알림] 시험으로 꾸민 앱 소식 셋 ⟦reflex {"seconds":1}⟧', { fromApp: true })
+  check('막힌 동안 빠른 규칙(reflex)은 앱에 가지 않음', b.calls('reflex') === 0 && b.toolText('reflex').includes(BLOCKED), `reflex 요청 ${b.calls('reflex')}개, 돌아온 글: ${b.toolText('reflex')}`)
+  await b.say('[앱 알림] 시험으로 꾸민 앱 소식 넷 ⟦watch {"kind":"look","what":"시험 지켜보기","after_sec":30}⟧', { fromApp: true })
+  check('막힌 동안 지켜보기(watch)는 앱에 가지 않음', b.calls('watch') === 0 && b.toolText('watch').includes(BLOCKED), `watch 요청 ${b.calls('watch')}개, 돌아온 글: ${b.toolText('watch')}`)
   await b.say(`그거 해 줘 ⟦act ${ACT}⟧`, { spoken: true })
   check('정지 뒤 받은 말이 비서에게 넘어가면(가리지 못한 말도) 풀려 act 가 앱에 감', b.calls('act') === 1, `act 요청 ${b.calls('act')}개`)
 })
@@ -275,6 +280,14 @@ await part('정지 때 돌던 차례의 결과까지 풀기를 미룸', async ()
   check('옛 차례가 끝난 뒤 새 말의 act 는 앱에 감', !fresh!.includes(BLOCKED) && b.calls('act') === 1, `act 요청 ${b.calls('act')}개`)
 })
 
+await part('정지 때 돌던 차례가 결과 없이 오류로 끝남', async () => {
+  const b = await brain('오류')
+  await b.say('일 해 줘 ⟦대기오류⟧', { hold: true })
+  await b.interrupt()
+  await b.say(`새 일 해 줘 ⟦act ${ACT}⟧`)
+  check('오류로 끝난 차례도 끝난 것으로 쳐 새 말로 풀리고 act 가 앱에 감(오류 처리의 차례 끝)', b.calls('act') === 1, `act 요청 ${b.calls('act')}개, 돌아온 글: ${b.toolText('act')}`)
+})
+
 // ---- 정지 전에 시각이 된 일정 ----
 
 const entry = (id: number, at: number) => ({ id, what: `시험으로 꾸민 일정 ${id}`, at, repeat: 'none', level: 'normal', allowed: '', made: at - 60_000 })
@@ -305,6 +318,19 @@ await part('정지 전 시각 일정: 묶고, 다른 앱 글은 통과, 막힌 �
   check('다시 알린 일정이 시작되면 소모됨', !b.schedule().some((e) => e.id === 1), JSON.stringify(b.schedule()))
   const body = await b.say(again, { fromApp: true })
   check('다시 알린 일정 글은 비서에게 감', body.includes('멈춘 동안'))
+})
+
+await part('묶인 한가할 때 되풀이 일정이 풀릴 때 5분 넘게 늦었어도 다시 알림', async () => {
+  // 5분에서 2.5초 모자라게 늦은 일정: 두뇌가 뜨자마자 알리고, 묶인 사이에 5분을 넘긴다.
+  const b = await brain('한가되풀이', { schedule: [{ ...entry(1, Date.now() - 5 * 60_000 + 2500), repeat: 'daily', level: 'idle' }] })
+  await b.until('일정 알림', () => b.dues(1).length === 1)
+  await b.interrupt(false)
+  await b.sleep(200)
+  b.write({ t: 'began', id: 1 })
+  await b.sleep(3000)
+  await b.say('새로 시킬게')
+  await b.until('묶은 일정을 다시 알림', () => b.dues(1).length === 2, 4500)
+  check('5분 넘게 늦었어도 미뤄진 일정은 건너뛰지 않고 사실 줄과 함께 다시 알림', b.dues(1)[1]?.includes('멈춘 동안') === true, b.dues(1)[1])
 })
 
 await part('정지 전 시각 일정의 글이 막힌 동안 옴', async () => {

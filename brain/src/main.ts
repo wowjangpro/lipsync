@@ -365,7 +365,6 @@ async function read(current: Query) {
     }
   } catch (e) {
     if (current !== session) return
-    brake.turnEnded()
     const message = e instanceof Error ? e.message : String(e)
     send({ t: 'error', message, auth: /auth|401|token/i.test(message) })
     work.rest()
@@ -408,6 +407,7 @@ function askHandoff() {
 }
 
 function renew() {
+  // 대화를 새로 열면 도는 차례는 없다. 오류로 끝난 차례(read 의 오류 처리가 끝에 여기로 옴)도 이것으로 끝난 것으로 친다.
   brake.turnEnded()
   const old = inbox
   renewSoon = false
@@ -432,10 +432,10 @@ let judging = 0
  * gate: 마이크로 들은 말이라 듣는 담당이 먼저 가려야 하면 'ask', 이미 비서에게 한 말로 가렸으면 'heeded',
  * 듣는 담당이 가리지 못했으면 'unsure', 듣는 담당을 거치지 않았으면 'none'. 갈래마다의 뜻은 gate.ts 에 있다.
  * voices: 그 말 안에서 목소리가 바뀌었을 때 앱이 붙인, 어느 부분이 누구 목소리인지 적은 한 줄.
- * received: 두뇌가 앱에서 그 말을 받은 때. 미뤘다가 다시 불러도 처음 받은 때를 그대로 넘긴다(정지 앞에 받은 말로는 그물을 풀지 않게).
+ * received: 두뇌가 앱에서 그 말을 받은 순번(brake.stamp). 미뤘다가 다시 불러도 처음 것을 그대로 넘긴다(정지 앞에 받은 말로는 그물을 풀지 않게).
  * again: 멈춤 대기에서 다시 넘기는 멈춤 낱말이라 정지를 다시 세우지 않는다.
  */
-function onUser(text: string, screen: Screen, fromApp: boolean, follow?: Follow, halted = false, uid?: number, gate: Gate = 'none', voices?: string, received = Date.now(), again = false) {
+function onUser(text: string, screen: Screen, fromApp: boolean, follow?: Follow, halted = false, uid?: number, gate: Gate = 'none', voices?: string, received = brake.stamp(), again = false) {
   // 사용자가 멈춘 동안 시작하려 해 묶어 둔 일정의 글이면 비서에게 넘기지 않는다. 막힘이 풀릴 때 다시 알린다.
   if (fromApp && schedule.drops(text)) {
     if (unanswered === 0 && judging === 0 && !handing && !halting) send({ t: 'idle' })
@@ -484,7 +484,7 @@ function onUser(text: string, screen: Screen, fromApp: boolean, follow?: Follow,
     // 멈추라는 말: 답을 기다리는 말이 없어도 도는 차례가 있으면 끊어야 하므로 늘 끊고, 그물을 세운다.
     // 멈춤 대기는 끊긴 차례의 결과가 올 때만 풀리므로, 도는 차례가 있을 때만 세운다.
     const busy = unanswered > 0 || brake.running()
-    brake.stop(received, busy)
+    brake.stop(Date.now(), received, busy)
     if (busy) halting = true
     session.interrupt().catch((e) => console.error('중단 실패:', e))
   }
@@ -635,7 +635,7 @@ listen((m) => {
       if (unanswered > 0 && saids.length && !todos.pending().length) todos.add(saids.join(' / '), 'now')
       todos.pauseAll('사용자가 멈춤', todos.byButton(pressedAt))
       // 답을 기다리는 말이 없어도 결과 뒤 남은 말로 도는 차례가 있을 수 있어 늘 끊는다. 앱에 조작을 넘기지 않는 그물을 세운다.
-      brake.stop(pressedAt, unanswered > 0 || brake.running())
+      brake.stop(pressedAt, brake.stamp(), unanswered > 0 || brake.running())
       session.interrupt().catch((e) => console.error('중단 실패:', e))
   }
 })

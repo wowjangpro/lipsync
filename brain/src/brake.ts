@@ -11,8 +11,12 @@ export const BLOCKED = '사용자가 정지 단추나 멈추라는 말로 멈춘
 
 /** CLI 의 차례가 돌고 있는지. 차례 시작 알림에서 켜고 결과에서 끈다. 답을 기다리는 말 수(unanswered)는 결과 하나에 0 이 되어 결과 뒤 남은 말로 도는 차례를 모른다. */
 let turning = false
-/** 막힘. at 은 선 때, waiting 은 그때 돌던 차례가 아직 끝나지 않았는지, release 는 풀기를 미뤄 두었는지. */
-let held: { at: number; waiting: boolean; release: boolean } | null = null
+/** 막힘. at 은 선 때(일정 시각과 견줌), order 는 선 차례(받은 말과 견줌), waiting 은 그때 돌던 차례가 아직 끝나지 않았는지, release 는 풀기를 미뤄 두었는지. */
+let held: { at: number; order: number; waiting: boolean; release: boolean } | null = null
+/** 앱에서 말을 받거나 정지를 받을 때마다 하나씩 올리는 순번. 같은 밀리초에 일어나도 앞뒤가 갈린다. */
+let tick = 0
+/** 지금의 순번을 하나 올려 돌려준다. 앱에서 말을 받은 때와 정지를 받은 때를 이것으로 적는다. */
+export const stamp = () => ++tick
 let onRelease = () => {}
 
 export const whenReleased = (f: () => void) => void (onRelease = f)
@@ -35,14 +39,14 @@ export function turnEnded() {
   if (held.release) free()
 }
 
-/** 정지를 받았다. busy: 그때 돌던 차례(또는 답을 기다리는 말)가 있는지. 다시 받으면 그때부터 새로 선다. */
-export function stop(at: number, busy: boolean) {
-  held = { at, waiting: busy, release: false }
+/** 정지를 받았다. at: 그 시각, order: 그 순번(멈춤 낱말이면 그 말을 받은 순번), busy: 그때 돌던 차례(또는 답을 기다리는 말)가 있는지. 다시 받으면 그때부터 새로 선다. */
+export function stop(at: number, order: number, busy: boolean) {
+  held = { at, order, waiting: busy, release: false }
 }
 
-/** 사용자의 말이 비서에게 넘어갔다. received: 두뇌가 앱에서 그 말을 받은 때. 정지와 같거나 뒤에 받은 말만 푼다. */
+/** 사용자의 말이 비서에게 넘어갔다. received: 두뇌가 앱에서 그 말을 받은 순번. 정지와 같거나 뒤에 받은 말만 푼다. */
 export function heard(received: number) {
-  if (held && received >= held.at) want()
+  if (held && received >= held.order) want()
 }
 
 /** 일정이 시작됐다. at: 그 일정의 시각. 정지 뒤에 시각이 된 일정이면 푼다. */
