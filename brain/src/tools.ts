@@ -115,6 +115,14 @@ async function forward(name: AppTool, raw: unknown) {
   return { content, isError: r.error === true }
 }
 
+/** 지금부터 at 까지가 얼마 전인지. 90초까지는 초, 90분까지는 분, 그 뒤는 시간. */
+function since(at: number): string {
+  const sec = Math.max(0, Math.round((Date.now() - at) / 1000))
+  if (sec <= 90) return `${sec}초`
+  if (sec <= 90 * 60) return `${Math.round(sec / 60)}분`
+  return `${Math.round(sec / 3600)}시간`
+}
+
 function local(work: () => string) {
   try {
     return { content: [{ type: 'text' as const, text: work() }] }
@@ -384,27 +392,32 @@ export const makeMacServer = () => createSdkMcpServer({
       '[할 일 목록]을 고친다. 둘 이상의 일이 겹쳤을 때 순서를 정하고, 끝낸 일을 표시한다.',
       {
         items: z.array(z.object({
-          id: z.number().int().optional().describe('고칠 일의 번호. 새로 적을 때는 비운다'),
+          id: z.number().int().optional().describe('고칠 일의 번호. 새로 적을 때는 비운다. 계속하는 일을 끝낼 때는 그 번호를 준다'),
           what: z.string().min(2).max(200).optional().describe('무엇을 하는 일인지. 새로 적을 때는 꼭 쓴다'),
           state: z.enum(['now', 'later', 'paused', 'done', 'failed', 'cancelled']),
           note: z.string().max(200).optional().describe('어디까지 했고 무엇이 남았는지'),
         })).min(1).max(10),
       },
       async ({ items }) => {
-        // 계속하는 일을 끝내는 것은 되돌리기 어렵다. 사용자가 정말 그만두라고 했는지 감독에게 뜻을 묻는다.
+        // 계속하는 일을 끝내는 것은 되돌리기 어렵다. 사용자가 그만두라고 했는지, 또는 그 일의 목표가 이루어졌는지 감독이 정한다.
+        // 끝내는 상태와 상관없이 같은 물음 하나다. 비서가 적으려는 상태와 까닭, 목표를 정한 말, 목록의 진행 글과 그 때를 사실로 준다(진행 글이 낡았는지 감독이 때로 가름).
         const goal = todos.keeping()
-        const ends = goal && items.some((i) => i.id === goal.id && i.state !== 'failed')
-        const stop = ends ? await work.yesNo(`비서가 계속하는 일 "${goal.what}" 전체를 끝내려 한다. 사용자의 말은 이 일 전체를 그만두라는 뜻인가? 하는 방법이나 순서, 대상을 바꾸라는 뜻이면 아니오다.`) : true
+        const mine = goal && items.find((i) => i.id === goal.id && i.state !== 'failed')
+        const ask = mine
+          ? await work.yesNoWhy(`비서가 계속하는 일 [${goal.id}] "${goal.what}" 을 끝내려 한다. 적으려는 상태: ${todos.stateName(mine.state)}. 목표를 정한 사용자의 말: ${goal.asked ?? goal.what}. 목록의 진행 글(${since(goal.at)} 전에 적음): ${goal.note || '(없음)'} / 비서가 이번에 적으려는 까닭: ${mine.note || '(적지 않음)'}. 사용자가 이 일 전체를 그만두라고 했는가, 또는 이 일의 목표가 이루어졌는가? 하는 방법이나 순서, 대상을 바꾸라는 뜻이면 아니오다.`)
+          : null
         return local(() => {
           // 감독이 두 번 물어도 답하지 못했으면 끝내게 둔다. 사용자가 정말 그만두라고 했는데 계속하는 쪽이 더 위험하다.
-          if (stop === false) throw new Error('감독이 보기에 사용자의 말은 전체를 그만두라는 뜻이 아니다. 계속하는 일은 그대로 두고, 바뀐 지시는 keep 의 order 에 적어 그 말대로 계속한다.')
+          if (ask?.verdict === false) throw new Error(`감독이 보기에 끝낼 때가 아니다: ${ask.why || '(까닭을 받지 못함)'} 계속하는 일은 그대로 남았다.`)
           for (const { id, what, state, note } of items) {
             if (id !== undefined) todos.set(id, { state, ...(what && { what }), ...(note !== undefined && { note }) })
             else if (what) todos.add(what, state, { note: note ?? '' })
             else throw new Error('새로 적을 일에는 what 이 있어야 한다.')
           }
           work.record(`할 일 목록을 고침: ${items.map((i) => `${i.what ?? i.id} ${i.state}`).join(', ')}`)
-          return todos.text(undefined, true)
+          // 계속하는 일이 도는 중에 번호 없는 새 항목을 끝냄으로 적었으면, 계속하는 일은 그대로라는 사실을 알린다. 같은 일인지는 비서가 정한다.
+          const still = goal && todos.keeping()?.id === goal.id && items.some((i) => i.id === undefined && ['done', 'paused', 'cancelled'].includes(i.state))
+          return [todos.text(undefined, true), still && `계속하는 일 [${goal.id}] '${goal.what}' 은 아직 계속하는 중이다. 그 일을 끝내려면 그 번호로 적는다.`].filter(Boolean).join('\n\n')
         })
       },
     ),

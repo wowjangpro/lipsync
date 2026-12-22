@@ -580,6 +580,56 @@ await part('처음 하는 일은 돌려보내고 그때 계획 담당을 깨움(
   check('돌려보낼 때 계획 담당을 깨움', plans(b) === 1, `계획 담당이 받은 살피기 ${plans(b)}개`)
 })
 
+// ---- 계속하는 일의 끝내기 확인(항목 3 설계 3.4d) ----
+// 꾸민 감독은 뜻풀이에 가장 최근 말의 표시대로 답한다. ⟦뜻목표⟧ 는 물음에 "이 일의 목표가 이루어졌는가" 가 있을 때만 예다.
+
+const GOAL = '⟦keep {"what":"시험으로 400점 넘기","progress":"이번 판 360점"}⟧'
+const asks = (b: Brain) => b.roleTexts('advisor').filter((t) => /^\[뜻풀이\]$/m.test(t))
+
+await part('목표를 이룬 끝내기는 사실을 실은 한 물음을 거쳐 닫힘', async () => {
+  const b = await brain('끝내기')
+  await b.say(`400점 넘을 때까지 해 줘 ${GOAL}`)
+  await b.sleep(1100)
+  await b.say('⟦todo {"items":[{"id":1,"state":"done","note":"목표 달성: 460점"}]}⟧ ⟦뜻목표⟧')
+  const q = asks(b).at(-1) ?? ''
+  check('done 이어도 확인을 건너뛰지 않고 물음이 한 번 감', asks(b).length === 1, `물음 ${asks(b).length}번`)
+  check('물음이 "그만두라고 했는가, 또는 목표가 이루어졌는가" 를 물음', q.includes('사용자가 이 일 전체를 그만두라고 했는가, 또는 이 일의 목표가 이루어졌는가?') && q.includes('하는 방법이나 순서, 대상을 바꾸라는 뜻이면 아니오다.'), q.slice(-500))
+  check('물음에 적으려는 상태, 목표를 정한 사용자의 말이 있음', q.includes('적으려는 상태: 완료') && q.includes('목표를 정한 사용자의 말: 400점 넘을 때까지 해 줘'), q.slice(-500))
+  check('물음에 목록의 진행 글과 그 때, 비서가 이번에 적으려는 까닭이 함께 있음', /목록의 진행 글\(\d+초 전에 적음\): 이번 판 360점 \/ 비서가 이번에 적으려는 까닭: 목표 달성: 460점/.test(q), q.slice(-500))
+  check('감독이 예이면 계속하는 일이 닫힘', b.toolText('todo').includes('[1] 완료'), b.toolText('todo'))
+})
+
+await part('끝낼 때가 아니라는 감독의 답이면 막히고 감독의 까닭을 그대로 받음', async () => {
+  const b = await brain('끝내기막힘')
+  await b.say(`400점 넘을 때까지 해 줘 ${GOAL}`)
+  await b.say('그 방법 말고 다르게 해 ⟦todo {"items":[{"id":1,"state":"paused","note":"시험으로 멈춤"}]}⟧ ⟦뜻아니오⟧')
+  const text = b.toolText('todo')
+  check('막힌 글에 감독의 까닭 줄이 실리고 옛 안내(order 에 적어)가 없음', text.includes('감독이 보기에 끝낼 때가 아니다: 시험으로 꾸민 까닭: 아직 끝낼 때가 아니다.') && text.includes('계속하는 일은 그대로 남았다') && !text.includes('order'), text)
+  await b.say('⟦todo {"items":[{"what":"시험으로 나중에 할 일","state":"later"}]}⟧')
+  check('막혔으면 계속하는 일이 그대로 남음', b.toolText('todo').includes('[1] 멈출 때까지 계속하는 중'), b.toolText('todo'))
+})
+
+await part('감독이 답하지 못하면 끝내게 둠(지금과 같음)', async () => {
+  const b = await brain('끝내기답없음')
+  await b.say(`400점 넘을 때까지 해 줘 ${GOAL}`)
+  await b.say('그만해 ⟦todo {"items":[{"id":1,"state":"paused"}]}⟧ ⟦뜻없음⟧')
+  check('답이 없으면 두 번 묻고 끝냄', asks(b).length === 2 && b.toolText('todo').includes('[1] 멈춤'), `물음 ${asks(b).length}번, ${b.toolText('todo')}`)
+})
+
+await part('계속하는 일이 도는 중 번호 없는 새 항목을 끝냄으로 적으면 사실 줄', async () => {
+  const b = await brain('번호없이')
+  await b.say(`400점 넘을 때까지 해 줘 ${GOAL}`)
+  await b.say('⟦todo {"items":[{"what":"시험으로 끝낸 일","state":"done"}]}⟧')
+  const text = b.toolText('todo')
+  check('도구 결과에 그 계속하는 일의 번호와 아직 계속하는 중이라는 사실, 그 번호로 적는다는 사실', text.includes("계속하는 일 [1] '시험으로 400점 넘기' 은 아직 계속하는 중이다. 그 일을 끝내려면 그 번호로 적는다."), text)
+  check('번호 없는 항목에는 끝내기 물음을 하지 않음(지금과 같음)', asks(b).length === 0, `물음 ${asks(b).length}번`)
+  await b.say('⟦todo {"items":[{"what":"시험으로 나중에 할 일","state":"later"}]}⟧')
+  check('끝냄이 아닌 새 항목에는 그 줄이 없음', !b.toolText('todo').includes('아직 계속하는 중이다'), b.toolText('todo'))
+})
+
+check('todo 의 id 설명에 계속하는 일을 끝낼 때는 그 번호를 준다는 문장(tools.ts)', readFileSync(join(BRAIN, 'src', 'tools.ts'), 'utf8').includes('계속하는 일을 끝낼 때는 그 번호를 준다'))
+check('지침에 목표를 이루면 그 일 번호로 done 을 적어 끝낸다는 한 줄(prompt.ts)', readFileSync(join(BRAIN, 'src', 'prompt.ts'), 'utf8').includes('사용자가 정한 목표(끝나는 조건)를 이루었으면 [할 일 목록]의 그 일 번호로 todo 에 done 을 적어 끝내고, 이룬 것을 짧게 알린다.'))
+
 // ---- 정지 전에 시각이 된 일정 ----
 
 const entry = (id: number, at: number) => ({ id, what: `시험으로 꾸민 일정 ${id}`, at, repeat: 'none', level: 'normal', allowed: '', made: at - 60_000 })
