@@ -34,8 +34,27 @@ let changed = false
 let epoch = 0
 let passEpoch = 0
 
+/** 이 두뇌가 뜬 때. 일지 파일이 이 두뇌에서 적은 것인지 가른다. 할 일 번호는 두뇌가 다시 뜨면 1 부터 다시 매겨진다. */
+const BOOT = Date.now()
+/** 일지 파일. 어느 할 일 항목의 계획이었는지(todo), 어느 두뇌가 적었는지(boot), 언제 적었는지(when), 준비 중이었는지를 함께 적는다. 앞의 것들이 없는 옛 파일도 읽는다. */
+type Saved = Partial<Journal> & { at?: string; when?: number; todo?: number; boot?: number }
+
 const folder = join(process.env.LIPSYNC_GUIDES || join(homedir(), 'Library/Application Support/Lipsync/guides'), 'journals')
 const file = (app: string) => join(folder, `${app.normalize('NFC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '') || 'unknown'}.json`)
+
+function load(app: string): Saved | null {
+  try {
+    return JSON.parse(readFileSync(file(app), 'utf8')) as Saved
+  } catch {
+    return null
+  }
+}
+
+/** 저장된 일지에서 이어받을 것. 지난번의 '지금 할 것'은 그때의 화면에서 나온 것이라 지난 것에 한 줄로 붙이고 새로 정리하게 한다. */
+function carry(saved: Saved) {
+  journal.done = [...(saved.done ?? []), ...(saved.now?.length ? [`(${saved.at ?? '지난번'}에 하려다 남긴 것) ${saved.now.join(', ')}`.slice(0, 400)] : [])].slice(-12)
+  journal.later = saved.later ?? []
+}
 
 /** 새 일을 시작한다. keep 은 여러 날에 걸쳐 이어지는 일이라 지난 일지를 이어 쓴다. */
 export function start(app: string, keep: boolean) {
@@ -43,18 +62,54 @@ export function start(app: string, keep: boolean) {
   epoch++
   pendingSince = Date.now()
   if (!keep) return
-  try {
-    const saved = JSON.parse(readFileSync(file(app), 'utf8')) as Partial<Journal> & { at?: string }
-    // 지난번의 '지금 할 것'은 그때의 화면에서 나온 것이다. 지난 것과 다음에 할 것만 이어받고 새로 정리하게 한다.
-    journal.done = [...(saved.done ?? []), ...(saved.now?.length ? [`(${saved.at ?? '지난번'}에 하려다 남긴 것) ${saved.now.join(', ')}`.slice(0, 400)] : [])].slice(-12)
-    journal.later = saved.later ?? []
-  } catch {}
+  const saved = load(app)
+  if (saved) carry(saved)
 }
 
-function save(app: string) {
+/**
+ * 멈춘 계속하는 일을 번호로 다시 열었다. 일지 파일이 그 항목의 것이고 이 두뇌가 적었고 준비 중이 아니었으면 그 계획을 이어받는다.
+ * 이 일의 계획은 이미 있었으므로, 다시 여는 말에서 선 첫 계획 기다림을 내린다. 계획할 것 없음과 비서에게 전할 말은 이어받지 않는다.
+ * 그렇지 않으면 새 계속하는 일과 같다. 이어받았으면 true.
+ */
+export function resume(app: string, todo: number): boolean {
+  const saved = load(app)
+  if (!saved || saved.todo !== todo || saved.boot !== BOOT || saved.preparing !== false) {
+    start(app, true)
+    return false
+  }
+  journal = empty()
+  carry(saved)
+  epoch++
+  pendingSince = 0
+  return true
+}
+
+/** 지금부터 ms 앞이 얼마 전인지. 90분까지는 분, 36시간까지는 시간, 그 뒤는 날로. */
+function ago(ms: number): string {
+  const min = ms / 60_000
+  if (min < 1) return '1분 안에'
+  if (min <= 90) return `${Math.round(min)}분 전에`
+  if (min <= 36 * 60) return `${Math.round(min / 60)}시간 전에`
+  return `${Math.round(min / 60 / 24)}일 전에`
+}
+
+/** 앞쪽 프로그램의 일지 파일에 대한 사실: 적은 때, 준비 중이었는지, 지난 것 마지막 줄. 파일이 없으면 빈 글. 그대로 갈지는 비서가 정한다. */
+export function savedFacts(app: string): string {
+  const saved = load(app)
+  if (!saved) return ''
+  const when = saved.when ?? Date.parse((saved.at ?? '').replace(' ', 'T'))
+  const last = saved.done?.at(-1)
+  return [
+    `앞쪽 프로그램의 일지 파일에 ${Number.isFinite(when) ? ago(Date.now() - when) : '언제인지 모르는 때에'} 적은 계획이 있다.`,
+    saved.preparing === undefined ? '그 계획이 준비 중이었는지는 적혀 있지 않다.' : saved.preparing ? '그 계획은 준비 중이었다.' : '그 계획은 준비 중이 아니었다.',
+    last && `그 계획의 지난 것 마지막 줄: ${last}`,
+  ].filter(Boolean).join(' ')
+}
+
+function save(app: string, todo: number) {
   try {
     mkdirSync(folder, { recursive: true })
-    writeFileSync(file(app), JSON.stringify({ at: new Date().toLocaleString('sv-SE'), done: journal.done, now: journal.now, later: journal.later }, null, 1))
+    writeFileSync(file(app), JSON.stringify({ at: new Date().toLocaleString('sv-SE'), when: Date.now(), todo, boot: BOOT, preparing: journal.preparing, done: journal.done, now: journal.now, later: journal.later }, null, 1))
   } catch (e) {
     console.error('일지를 저장하지 못함:', e)
   }
@@ -94,7 +149,7 @@ export const forOperator = () => pending()
 export const isQuiet = () => journal.quiet
 export const againSec = () => journal.again
 
-const makeDesk = (app: () => string, keep: () => boolean) => createSdkMcpServer({
+const makeDesk = (app: () => string, keep: () => number | undefined) => createSdkMcpServer({
   name: 'desk',
   version: '0.1.0',
   alwaysLoad: true,
@@ -133,14 +188,15 @@ const makeDesk = (app: () => string, keep: () => boolean) => createSdkMcpServer(
       async ({ quiet, preparing, done, now, later, word, again_sec }) => {
         if (passEpoch !== epoch) return { content: [{ type: 'text' as const, text: '그 사이 일이 바뀌었다. 적지 않았다.' }] }
         // 계속하는 일은 도중에 들어온 짧은 말 때문에 계획을 그만두지 않는다. 그만두면 처음 목표가 계획 없이 돈다.
-        if (quiet === true && keep()) {
+        if (quiet === true && keep() !== undefined) {
           return { content: [{ type: 'text' as const, text: '계속하는 일이라 계획을 그만둘 수 없다. 도중에 들어온 말은 계획에 반영하고, 사용자가 처음 시킨 목표를 위한 계획을 이어서 plan 으로 적는다.' }], isError: true }
         }
         pendingSince = 0
         journal = { done, now, later, word: word ?? '', quiet: quiet === true, preparing: preparing === true && quiet !== true, again: again_sec ?? 30 }
         changed = true
         console.error(`계획 담당: ${journal.quiet ? '계획할 것 없음' : `${journal.preparing ? '준비 중, ' : ''}지금 ${now.length}가지, 다음 ${later.length}가지, ${journal.again}초 뒤 다시${word ? `, 말: ${word}` : ''}\n${list(now)}`}`)
-        if (keep() && !journal.quiet) save(app())
+        const todo = keep()
+        if (todo !== undefined && !journal.quiet) save(app(), todo)
         if (now.length) send({ t: 'step', text: `계획: ${now[0]}` })
         return { content: [{ type: 'text' as const, text: '적었다.' }] }
       },
@@ -152,7 +208,8 @@ type Block = { type: 'text'; text: string } | { type: 'image'; source: { type: '
 let me: ReturnType<typeof role> | null = null
 
 /** 한 번 살핀다. 일지가 고쳐졌으면 true. */
-export async function pass(facts: string, app: () => string, keep: () => boolean): Promise<boolean> {
+/** keep 은 지금 돌고 있는 계속하는 일의 할 일 번호(없으면 undefined). */
+export async function pass(facts: string, app: () => string, keep: () => number | undefined): Promise<boolean> {
   me ??= role('계획 담당', PLANNER_PROMPT, () => ({ desk: makeDesk(app, keep) }), ['mcp__desk'])
   changed = false
   passEpoch = epoch
@@ -170,7 +227,7 @@ export async function pass(facts: string, app: () => string, keep: () => boolean
   return changed
 }
 
-export const warm = (app: () => string, keep: () => boolean) => {
+export const warm = (app: () => string, keep: () => number | undefined) => {
   me ??= role('계획 담당', PLANNER_PROMPT, () => ({ desk: makeDesk(app, keep) }), ['mcp__desk'])
   me.warm()
 }

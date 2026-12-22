@@ -3,7 +3,7 @@
 // 두뇌를 통째로 띄우되 SDK 의 query 를 꾸민 것(check/fake-sdk)으로 바꿔 모델을 부르지 않고 claude 프로세스도 띄우지 않는다.
 // 앱인 척 표준 입력으로 말과 정지를 넣고, 각 역할이 받은 글, 도구가 돌려준 글, 앱으로 나간 조작 요청을 견준다. 하나라도 어긋나면 종료 값이 1 이다.
 import { spawn, type ChildProcess } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -450,6 +450,118 @@ await part('막힌 reflex 는 돌려보내지 않고 조작으로 세지 않음,
   await b.say(`다시 해 줘 ⟦판정 reflex ${LOOK}⟧`)
   await b.sleep(300)
   check('풀린 뒤의 reflex 는 셈(앱에 가고 판정이 돌고 계획 담당이 깨워짐)', b.calls('reflex') === 1 && judges(b) === 1 && plans(b) === 1, `reflex ${b.calls('reflex')}개, 판정 ${judges(b)}번, 계획 담당 ${plans(b)}개`)
+})
+
+// ---- 번호로 다시 연 계속하는 일의 이어받기와 돌려보냄(항목 3 D1~D3) ----
+// 꾸민 계획 담당은 가장 최근에 들어온 말에 ⟦계획 JSON⟧ 이 있을 때만 계획을 적고, 없으면 답하지 않는다(그동안 첫 계획 기다림이 그대로 남음).
+
+const KEEP = (what: string) => `⟦keep {"what":"${what}"}⟧`
+const PLAN = (extra = '') => `⟦계획 {"done":["시험으로 한 것"],"now":["시험으로 할 것"],"later":["시험으로 나중에 할 것"],"again_sec":600${extra}}⟧`
+type Brain = Awaited<ReturnType<typeof brain>>
+/** 쉬는 중에 정지 단추(도는 차례가 없어 끝나기를 기다리지 않음). 할 일이 멈추고 그물이 선다. */
+async function idleStop(b: Brain) {
+  b.write({ t: 'interrupt' })
+  await b.sleep(200)
+}
+const planned = (b: Brain) => b.taps().filter((t) => t.role === 'planner' && t.tool === 'plan').length
+/** 일지 파일(앞쪽 프로그램마다 하나). 없으면 null. */
+function journalOf(b: Brain): Record<string, unknown> | null {
+  try {
+    const dir = join(b.home, 'guides', 'journals')
+    return JSON.parse(readFileSync(join(dir, readdirSync(dir)[0]!), 'utf8'))
+  } catch { return null }
+}
+/** 계속하는 일을 새로 만들고 계획 담당이 첫 계획을 적을 때까지 기다린다. */
+async function keptWithPlan(b: Brain, what: string, extra = '') {
+  const before = planned(b)
+  await b.say(`일 해 줘 ${KEEP(what)} ${PLAN(extra)}`)
+  await b.until('계획 담당의 계획', () => planned(b) > before)
+}
+/** 계획 담당이 받은 살피기 글 가운데 마지막 것의 일지 칸. */
+const lastJournal = (b: Brain) => (b.roleTexts('planner').filter((t) => /^\[계획\]$/m.test(t)).at(-1) ?? '').split('[지금 일지]').at(-1) ?? ''
+
+await part('번호로 다시 연 일은 같은 항목·같은 두뇌·준비 중 아닌 일지를 이어받고 돌려보내지 않음(D1)', async () => {
+  const b = await brain('이어받기')
+  await keptWithPlan(b, '시험으로 꾸민 일 하기')
+  const saved = journalOf(b)
+  check('일지 파일에 항목 번호, 두뇌가 뜬 때, 준비 중이었는지가 적힘', saved?.todo === 1 && typeof saved?.boot === 'number' && saved?.preparing === false, JSON.stringify(saved))
+  // 이 차례에 깨는 계획 담당도 계획을 적고 마치게 한다(살피기가 남아 있으면 다시 연 뒤의 깨움이 그 끝으로 밀림).
+  const first = planned(b)
+  await b.say(`눌러 ⟦reflex ${PRESS}⟧ ${PLAN()}`)
+  await b.until('이 차례의 계획', () => planned(b) > first)
+  check('계획 담당이 한 번 계획을 낸 뒤에는 돌려보내지 않음(지금과 같음)', b.calls('reflex') === 1 && !b.toolText('reflex').includes(RETURNED), b.toolText('reflex'))
+  await idleStop(b)
+  const before = plans(b)
+  await b.say('계속해 ⟦keep {"id":1}⟧')
+  await b.sleep(400)
+  const inherited = lastJournal(b)
+  check('다시 연 뒤 계획 담당을 곧바로 깨움', plans(b) === before + 1, `살피기 ${before} → ${plans(b)}`)
+  check('이어받은 일지: 지난 것과 다음에 할 것이 있고 그때의 지금 할 것은 지난 것에 한 줄로 붙음', inherited.includes('시험으로 한 것') && /하려다 남긴 것\) 시험으로 할 것/.test(inherited) && inherited.includes('시험으로 나중에 할 것') && !/지금 할 것:/.test(inherited), inherited)
+  await b.say(`눌러 ⟦reflex ${PRESS}⟧`)
+  check('다시 연 일에서 첫 누르는 규칙은 돌려보내지 않고 돎(begin 이 세운 첫 계획 기다림을 내림)', b.calls('reflex') === 2 && !b.toolText('reflex').includes(RETURNED), b.toolText('reflex'))
+})
+
+await part('다시 여는 차례에 앞서 계획 담당이 계획할 것 없음을 적었어도 이어받은 뒤 깨움(quiet 버림)', async () => {
+  const b = await brain('조용')
+  await keptWithPlan(b, '시험으로 꾸민 일 하기')
+  await idleStop(b)
+  // 다시 여는 차례에 keep 보다 먼저 조작해 계획 담당이 깨고, 그 계획 담당이 "계획할 것 없음" 을 적은 뒤에 번호로 다시 연다.
+  await b.say(`계속해 ⟦act ${ACT}⟧ ⟦sleep {"ms":800}⟧ ⟦keep {"id":1}⟧ ⟦계획 {"quiet":true}⟧`)
+  await b.sleep(400)
+  const taps = b.taps()
+  const kept = taps.findLastIndex((t) => t.role === 'assistant' && t.tool === 'keep')
+  const quiet = taps.findIndex((t) => t.role === 'planner' && t.tool === 'plan' && taps.indexOf(t) < kept && t.text === '적었다.')
+  check('keep 전에 계획 담당이 계획할 것 없음을 적었음(전제)', kept > 0 && quiet > 0, `keep ${kept}, 계획 ${quiet}`)
+  check('이어받은 뒤 계획 담당이 다시 깨워짐(계획할 것 없음을 이어받지 않음)', taps.slice(kept + 1).some((t) => t.role === 'planner' && t.text && !t.tool && /^\[계획\]$/m.test(t.text)))
+})
+
+await part('준비 중이던 계획은 이어받지 않고 돌려보냄, 돌려보냄 글에 일지 파일의 사실(D1, D3)', async () => {
+  const b = await brain('준비중')
+  await keptWithPlan(b, '시험으로 꾸민 일 하기', ',"preparing":true')
+  await idleStop(b)
+  await b.say('계속해 ⟦keep {"id":1}⟧')
+  await b.say(`눌러 ⟦reflex ${PRESS}⟧`)
+  const text = b.toolText('reflex')
+  check('준비 중이던 계획을 다시 열면 첫 누르는 규칙을 돌려보냄', b.calls('reflex') === 0 && text.includes(RETURNED), text)
+  check('돌려보냄 글에 일지 파일을 적은 때, 준비 중이었다는 것, 지난 것 마지막 줄이 있음(D3)', /일지 파일에 1분 안에 적은 계획/.test(text) && text.includes('준비 중이었다') && text.includes('지난 것 마지막 줄: 시험으로 한 것'), text)
+})
+
+await part('다른 두뇌가 적은 일지는 이어받지 않음(다시 뜬 뒤 번호 1 이 맞아떨어짐)', async () => {
+  const a = await brain('다른두뇌')
+  await keptWithPlan(a, '시험으로 꾸민 일 하기')
+  a.stop()
+  const b = await brain('다른두뇌', { home: a.home })
+  await b.say(`일 해 줘 ${KEEP('시험으로 꾸민 일 하기')}`)
+  await idleStop(b)
+  await b.say('계속해 ⟦keep {"id":1}⟧')
+  await b.say(`눌러 ⟦reflex ${PRESS}⟧`)
+  const text = b.toolText('reflex')
+  check('다른 두뇌가 적은 같은 번호의 일지로는 이어받지 않아 돌려보냄', b.calls('reflex') === 0 && text.includes(RETURNED), text)
+  check('그 돌려보냄 글에 준비 중이 아니었다는 사실', text.includes('준비 중이 아니었다'), text)
+})
+
+await part('다른 항목의 일지는 이어받지 않음, 새로 만든 일도 돌려보냄', async () => {
+  const b = await brain('다른항목')
+  await keptWithPlan(b, '시험으로 꾸민 일 하기')
+  await idleStop(b)
+  await b.say(`새 일 ${KEEP('시험으로 꾸민 다른 일 하기')}`)
+  await b.say(`눌러 ⟦reflex ${PRESS}⟧`)
+  check('같은 프로그램의 일지가 있어도 새로 만든 계속하는 일은 돌려보냄', b.calls('reflex') === 0 && b.toolText('reflex').includes(RETURNED), b.toolText('reflex'))
+  await idleStop(b)
+  await b.say('그거 계속해 ⟦keep {"id":2}⟧')
+  await b.say(`눌러 ⟦reflex ${PRESS}⟧`)
+  check('일지 파일이 다른 항목의 것이면 다시 열어도 돌려보냄', b.calls('reflex') === 0 && b.toolTexts('reflex').at(-1)!.includes(RETURNED), b.toolTexts('reflex').at(-1))
+})
+
+await part('처음 하는 일은 돌려보내고 그때 계획 담당을 깨움(D2), 일지 파일이 없으면 사실을 더하지 않음', async () => {
+  const b = await brain('처음')
+  await b.say(`눌러 ⟦reflex ${PRESS}⟧`)
+  const text = b.toolText('reflex')
+  check('처음 하는 일의 첫 누르는 규칙은 돌려보냄', b.calls('reflex') === 0 && text.includes(RETURNED), text)
+  check('돌려보냄 글이 계획 담당이 지금 살핀다고 알림', text.includes('계획 담당이 지금 살피고 있다') && !text.includes('보통 30초'), text)
+  check('일지 파일이 없으면 그 사실을 더하지 않음', !text.includes('일지 파일'), text)
+  await b.sleep(300)
+  check('돌려보낼 때 계획 담당을 깨움', plans(b) === 1, `계획 담당이 받은 살피기 ${plans(b)}개`)
 })
 
 // ---- 정지 전에 시각이 된 일정 ----

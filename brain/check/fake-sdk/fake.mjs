@@ -8,10 +8,13 @@
 //   ⟦판정 도구 JSON⟧ 그 맥 도구를 부르고 글을 쓴 뒤 끝내기 훅(Stop)을 불러 감독의 판정을 받고 마친다. ⟦판정대기 도구 JSON⟧ 은 판정 뒤 신호를 기다렸다가(판정 도중에 이미 왔으면 기다리지 않음) 0.3초 뒤 마친다. ⟦판정오류 도구 JSON⟧ 은 판정 뒤 결과 없이 오류로 끝난다.
 //   ⟦창 도구 JSON⟧ 이 차례는 곧바로 마치고, 이어서 스스로 새 차례를 시작해(남은 말로 도는 차례를 흉내 냄) 신호가 오거나 1.5초가 지나면 그 도구를 부르고 마친다.
 //   ⟦창늦은결과⟧ 이 차례는 곧바로 마치고 스스로 새 차례를 시작해, 신호를 받고도 2초 뒤에야 결과를 낸다(입력이 닫힌 옛 대화가 하던 차례를 늦게 마치는 것을 흉내 냄).
+//   ⟦도구 JSON⟧ 표시가 여럿이면 적힌 차례대로 모두 부른다. ⟦sleep {"ms":N}⟧ 은 도구가 아니라 그만큼 쉰다.
 //   그 밖에는 짧은 물음으로 답하고 차례를 마친다(물음으로 끝내야 남은 할 일 알림이 쌓여 할 일이 저절로 멈추지 않는다).
 //   인수인계 부탁을 받으면 신호가 올 때까지 기다렸다가 글을 쓰고 마친다.
 // 듣는 담당: 들린 말 칸에 ⟦들음⟧ 이면 (들음), ⟦무시⟧ 면 (무시), ⟦늦게⟧ 면 0.4초 뒤 (모름), 그 밖에는 곧바로 (모름).
-// 감독: 늘 "예". 다만 판정([판정])에서 사용자의 말에 ⟦바로잡음⟧ 이 있으면 바로잡은 답을 붙여 통과시키고, ⟦판정없음⟧ 이면 빈 판정(받지 못함)을 낸다. ⟦판정느림⟧ 이면 0.6초 뒤에 낸다. 계획 담당과 그 밖의 역할: 답하지 않는다(받은 글만 적음).
+// 감독: 늘 "예". 다만 판정([판정])에서 사용자의 말에 ⟦바로잡음⟧ 이 있으면 바로잡은 답을 붙여 통과시키고, ⟦판정없음⟧ 이면 빈 판정(받지 못함)을 낸다. ⟦판정느림⟧ 이면 0.6초 뒤에 낸다.
+// 계획 담당: 살피기([계획])에서 가장 최근에 들어온 말에 ⟦계획 JSON⟧ 이 있으면 계획 도구(plan)를 그 인자로 부르고 마친다(마지막 것). 없으면 답하지 않는다.
+// 그 밖의 역할: 답하지 않는다(받은 글만 적음).
 // 멈추라는 신호를 받으면 그 사실도 적는다.
 import { appendFileSync } from 'node:fs'
 
@@ -54,8 +57,8 @@ export function fakeQuery({ prompt, options }) {
     for (const m of options?.hooks?.Stop ?? []) for (const h of m.hooks) await h({ hook_event_name: 'Stop', last_assistant_message: last }, undefined, { signal: new AbortController().signal })
     put({ role, judged: true })
   }
-  async function call(name, json) {
-    const handler = options?.mcpServers?.mac?.handlers?.get(name)
+  async function call(name, json, server = 'mac') {
+    const handler = options?.mcpServers?.[server]?.handlers?.get(name)
     const back = handler ? await handler(JSON.parse(json), {}) : { content: [{ type: 'text', text: `도구 ${name} 없음` }] }
     put({ role, tool: name, text: textOf(back?.content) })
   }
@@ -77,6 +80,16 @@ export function fakeQuery({ prompt, options }) {
           if (text.includes('⟦판정느림⟧')) await sleep(600)
           yield answer(text.includes('⟦판정없음⟧') ? '' : text.includes('⟦바로잡음⟧') ? '예\n답: 시험으로 바로잡은 답' : '예\n시험으로 꾸민 답')
         } else yield answer('예\n시험으로 꾸민 답')
+        yield result
+        continue
+      }
+      if (role === 'planner') {
+        // 사실 묶음에서 가장 최근에 들어온 말만 본다(처음 시킨 말에 남은 표시를 다시 쓰지 않게).
+        const latest = text.match(/^(?:가장 최근에 들어온 말|사용자의 말[^:\n]*): ([\s\S]*?)(?:\n\n|$)/m)?.[1] ?? ''
+        const plan = [...latest.matchAll(/⟦계획 (\{[\s\S]*?\})⟧/g)].at(-1)
+        if (!/^\[계획\]$/m.test(text) || !plan) continue
+        await call('plan', JSON.stringify({ done: [], now: [], later: [], ...JSON.parse(plan[1]) }), 'desk')
+        yield answer('')
         yield result
         continue
       }
@@ -152,8 +165,10 @@ export function fakeQuery({ prompt, options }) {
         yield result
         continue
       }
-      d = said.match(/⟦(\w+) ([\s\S]*?)⟧/)
-      if (d) await call(d[1], d[2])
+      for (const [, name, json] of said.matchAll(/⟦(\w+) ([\s\S]*?)⟧/g)) {
+        if (name === 'sleep') await sleep(JSON.parse(json).ms)
+        else await call(name, json)
+      }
       // 물음으로 끝내 두뇌가 남은 할 일을 이어 시키지 않게 한다(앱 차례가 쌓여 할 일이 저절로 멈추지 않도록).
       yield answer('알겠어요. 더 할 것이 있을까요?')
       yield result

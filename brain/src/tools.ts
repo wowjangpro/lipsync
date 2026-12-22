@@ -194,7 +194,8 @@ export const makeMacServer = () => createSdkMcpServer({
         const presses = args.load || (args.rules ?? []).some((r: { key?: string; click?: unknown; click_found?: boolean }) => r.key || r.click || r.click_found)
         if (presses && work.firstRun()) {
           console.error('첫 계획 전에 누르는 규칙을 돌리려 해서 한 번 돌려보냄')
-          return local(() => '아직 돌리지 않았다. 계획 담당의 첫 계획이 아직 오지 않았다(보통 30초 안에 온다). 이 일이 틀려도 잃는 것이 없고 다시 할 수 있으면 같은 인자로 다시 부르면 바로 돌아간다. 틀리면 무엇을 잃거나 기회가 정해져 있으면 지금 시작하지 않는다. 계획이 올 때까지 화면을 읽거나 잃는 것이 없는 자료를 지켜보며 준비한다.')
+          const facts = work.returnedFirst()
+          return local(() => `아직 돌리지 않았다. 계획 담당의 첫 계획이 아직 오지 않았다. 계획 담당이 지금 살피고 있다.${facts ? ` ${facts}` : ''} 이 일이 틀려도 잃는 것이 없고 다시 할 수 있으면 같은 인자로 다시 부르면 바로 돌아간다. 틀리면 무엇을 잃거나 기회가 정해져 있으면 지금 시작하지 않는다. 계획이 올 때까지 화면을 읽거나 잃는 것이 없는 자료를 지켜보며 준비한다.`)
         }
         work.didAct()
         return forward('reflex', args)
@@ -291,7 +292,11 @@ export const makeMacServer = () => createSdkMcpServer({
           const now = todos.keeping()
           if (order) Object.assign(patch, { orders: [...(now?.orders ?? []), order].slice(-20) })
           if (for_min) Object.assign(patch, { until: Date.now() + for_min * 60_000 })
-          if (id !== undefined && id !== now?.id) todos.set(id, patch)
+          // 멈춘 계속하는 일을 번호로 다시 열면(같은 일이라는 비서의 판단) 그 일의 마지막 계획을 이어받을 수 있는지 본다.
+          if (id !== undefined && id !== now?.id) {
+            todos.set(id, patch)
+            work.keepReopened(id)
+          }
           // 목표를 바꿀지는 비서가 판단한다. 다만 목표는 사용자의 말로만 바뀌므로, 사용자의 말 없이 앱이 시킨 차례에는 바뀌지 않는다.
           else if (now) {
             const turned = !!what && what !== now.what && !work.isRepeat()
