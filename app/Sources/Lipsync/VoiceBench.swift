@@ -1135,6 +1135,8 @@ extension VoiceBench {
             (0, 0, 2, false, .material), (0, 180, 2, false, .material), (0, 30, 2, false, .material), (0, 15, 2, false, .material),
             (0, 75, 2, false, .test), (0, 15, 2, false, .test), (0, nil, 0.5, false, .test), (0, 10, 2, false, .fit),
             (1, 165, 2, false, .anti), (1, 75, 2, true, .anti), (1, 170, 2, false, .test), (1, nil, 0.5, false, .test), (1, nil, 0.5, false, .fit), (1, 120, 2, false, .fit),
+            // 가릴 수 없는 재기 주인을 주변(하나)과 다른 수(둘)로 둬, 표 2 에서 두 수를 바꿔 넣으면 잡히게 한다.
+            (0, nil, 0.6, false, .test),
         ]
         for (n, r) in rows.enumerated() {
             let samples = Int(r.2 * 16000)
@@ -1163,11 +1165,12 @@ extension VoiceBench {
         // 75° 는 0.5 - 1 = -0.5, 15° 는 0 - (1 + cos 30°) = -1.86603, 170° 는 1.90631 - (1 - cos 5°) = 1.90250.
         expect("손 자료 반대 기준 점수", near(e.scores[2][4], -0.5) && near(e.scores[2][5], -1.86603) && near(e.scores[2][10], 1.90250))
         expect("손 자료 반대 기준 수", e.antis == 1)
-        // 재기: 가릴 수 있는 주인 둘(4, 5)과 주변 하나(10), 가릴 수 없는 주인 하나(6)와 주변 하나(11). 맞춤의 짧은 주변(12)은 세지 않는다.
-        expect("손 자료 재기 수", e.testOwners == [4, 5] && e.testOthers == [10] && e.blindOwners == 1 && e.blindOthers == 1 && e.fitOwners == 1 && e.fitOthers == 1)
-        // 지금(0.45): 75° 를 놓쳐 표 1 놓침 1/2, 표 2 놓침 1/3, 남 받음 표 1 0/1, 표 2 (0+1)/(1+1).
+        // 재기: 가릴 수 있는 주인 둘(4, 5)과 주변 하나(10), 가릴 수 없는 주인 둘(6, 14)과 주변 하나(11). 맞춤의 짧은 주변(12)은 세지 않는다.
+        expect("손 자료 재기 수", e.testOwners == [4, 5] && e.testOthers == [10] && e.blindOwners == 2 && e.blindOthers == 1 && e.fitOwners == 1 && e.fitOthers == 1)
+        // 지금(0.45): 75° 를 놓쳐 표 1 놓침 1/2, 표 2 놓침 1/(2+2), 남 받음 표 1 0/1, 표 2 (0+1)/(1+1).
+        // 두 수를 바꿔 넣으면 표 2 가 1/3 과 2/3 이 되어 어긋난다.
         let now = bench.tally(e.rows[0], e).rates
-        expect("손 자료 지금 표", now.map(\.k) == [1, 0, 1, 1] && now.map(\.n) == [2, 1, 3, 2])
+        expect("손 자료 지금 표", now.map(\.k) == [1, 0, 1, 1] && now.map(\.n) == [2, 1, 4, 2])
         // (나) 0.45 그대로: 75° 를 받아 놓침 0. 지금과 짝지으면 주인 쪽 새로 받음 하나.
         let multi = e.rows[3]
         let f = BenchMath.flips(e.rows[0].ownerSays, multi.ownerSays)
