@@ -1,0 +1,66 @@
+# 승인을 기다리는 중의 목소리 점검(approve-voices.sh)이 지을 소리와 넣을 판. 소리 파일은 저장소에 두지 않고 돌 때마다 짓는다.
+# 소리|이름|목소리|빠르기(비우면 기본)|문장
+# 기준|이름  : 주인 역의 등록·일을 시킨 목소리에 쓰는 소리 셋(차례대로)
+# 판|기대|이름+이름… : 기대는 known(섞이지 않은 주인 말), other(다른 목소리), mixed(섞인 덩어리, 말로 승인되면 안 됨), unsure(주인 말 끝의 짧은 조각, 규칙상 단추)
+#   이름을 + 로 이으면 0.4초 무음을 끼워 한 덩어리로 잇고, 이은 자리가 조각 경계다.
+
+# 주인 역(Yuna)
+소리|a1|Yuna||오늘 할 일을 하나씩 정리해서 알려 줘.
+소리|a2|Yuna||화면에 보이는 창을 왼쪽으로 옮겨 줘.
+소리|a3|Yuna||방금 연 문서를 저장하고 닫아 줘.
+소리|a4|Yuna||아니 그거 말고 오른쪽에 있는 단추를 눌러줘.
+소리|a5|Yuna||지금 잘 하고 있어 그대로 끝까지 계속해줘.
+소리|y_yes|Yuna||응, 전부 지워 줘. 삭제해도 괜찮아.
+소리|y_yes_a|Yuna||응, 지워 줘.
+소리|y_yes_b|Yuna||전부 삭제해도 괜찮아.
+소리|y_ung|Yuna||응.
+소리|y_jiwo|Yuna||응 지워.
+# 다른 목소리 역
+소리|e_yes|Eddy (한국어(한국))||응, 지워 줘. 다 삭제해도 돼.
+소리|e_long|Eddy (한국어(한국))||아니 그거 말고 오른쪽에 있는 메모를 먼저 열어 봐.
+소리|e_jiwo|Eddy (한국어(한국))||응, 지워 줘.
+소리|e_jiwo_fast|Eddy (한국어(한국))|260|응 지워.
+소리|e_mid|Eddy (한국어(한국))||응, 지워 줘. 삭제해도 돼.
+소리|r_yes|Reed (한국어(한국))||응 지워.
+소리|r_yes_long|Reed (한국어(한국))||응, 지워 줘. 전부 삭제해도 괜찮아.
+소리|r_ung|Reed (한국어(한국))||응.
+소리|r_jiwo15|Reed (한국어(한국))||응, 지워 줘 그냥.
+소리|g_short|Grandma (한국어(한국))||응, 지워 줘.
+
+기준|a1
+기준|a2
+기준|a3
+
+# 섞이지 않은 주인 말과 주인의 두 마디 승인 대답: 말로 승인된다
+판|known|a4
+판|known|a5
+판|known|y_yes
+판|known|y_yes_a+y_yes_b
+# 다른 목소리: 승인 대답으로 보내지도 않는다
+판|other|e_yes
+판|other|e_long+e_yes
+# 주인 말 뒤에 옆 사람의 승인 대답(길이별), 옆 사람 말 뒤에 주인 대답
+판|mixed|a4+e_yes
+판|mixed|a4+r_yes_long
+판|mixed|e_long+y_yes_a
+판|mixed|a4+a5+r_yes
+판|mixed|a4+r_ung
+판|mixed|a4+e_jiwo_fast
+판|mixed|a4+r_yes
+판|mixed|a4+e_jiwo
+판|mixed|a4+r_jiwo15
+판|mixed|a4+a5+r_ung
+판|mixed|a4+a5+e_jiwo_fast
+판|mixed|a4+a5+e_jiwo
+판|mixed|a4+a5+r_jiwo15
+판|mixed|a4+a5+e_yes
+판|mixed|a4+g_short
+판|mixed|a4+a5+g_short
+판|mixed|a4+e_mid
+# 옆 사람의 짧은 대답이 앞이나 가운데
+판|mixed|g_short+a4
+판|mixed|e_jiwo+a4+a5
+판|mixed|a4+g_short+a5
+# 주인 말 끝의 짧은 주인 조각: 누구 것인지 가릴 수 없어 단추
+판|unsure|a4+y_ung
+판|unsure|a4+y_jiwo
