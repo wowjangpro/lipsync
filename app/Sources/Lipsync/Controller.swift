@@ -476,7 +476,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !halted, Phrases.isStop(text), busy || keeping || answer != nil || counting != nil { halt() }
         // 승인을 기다리는 중에 들린 말은 대답인지 감독이 판단한다. 누구 목소리였는지는 앱이 쥐고 있다가 판정이 돌아오면 쓴다.
         if !halted, let what = model.question, answer != nil {
-            guard let ticket = approval.heard(typed: typed, spoken: spoken, last: { voice.lastSpeaker() }) else {
+            guard let ticket = approval.heard(typed: typed, spoken: spoken, mixed: { voice.heardMixed }, last: { voice.lastSpeaker() }) else {
                 probe?.log("기준과 다른 목소리라 승인 대답으로 보내지 않음")
                 return
             }
