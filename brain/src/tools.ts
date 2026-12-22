@@ -1,5 +1,6 @@
 import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk'
 import { z } from 'zod'
+import * as brake from './brake.ts'
 import * as guides from './guides.ts'
 import * as notes from './notes.ts'
 import * as history from './history.ts'
@@ -69,10 +70,12 @@ function netted(args: unknown): { args: unknown; hosts: string[] } {
 async function forward(name: AppTool, raw: unknown) {
   const net = name === 'act' ? netted(raw) : { args: raw, hosts: [] }
   const args = net.args
+  // 정지 그물에 막힌 조작은 앱에 가지 않으니 조작함으로 세지 않는다. 계획 담당을 깨우지 않고 감독이 볼 조작 수도 올리지 않는다.
+  const held = brake.blocks(name)
   const r = await callApp(name, args)
   if (name === 'act') {
     const steps = (args as { steps: Step[] }).steps
-    work.didAct()
+    if (!held) work.didAct()
     const why = (args as { why?: string }).why
     const expect = (args as { expect?: string }).expect
     const seen = (args as { seen?: string[] }).seen
@@ -185,6 +188,8 @@ export const makeMacServer = () => createSdkMcpServer({
         }).optional().describe('이 자리가 이만큼 움직이지 않으면 끝난 것으로 보고 멈춘다'),
       },
       async (args) => {
+        // 정지 그물에 막혀 있으면 돌려보낼지 보지 않고 막힘의 결과를 돌려준다. 막힌 부름에 이 일의 한 번뿐인 돌려보냄을 쓰지 않고, 조작함으로도 세지 않는다.
+        if (brake.blocks('reflex')) return forward('reflex', args)
         // 계획 담당의 첫 계획이 오기 전에 누르는 규칙을 돌리려 하면, 한 번은 돌리지 않고 사실을 알린다. 그대로 갈지는 비서가 정한다.
         const presses = args.load || (args.rules ?? []).some((r: { key?: string; click?: unknown; click_found?: boolean }) => r.key || r.click || r.click_found)
         if (presses && work.firstRun()) {
