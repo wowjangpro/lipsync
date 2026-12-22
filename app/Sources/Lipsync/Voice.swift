@@ -56,7 +56,7 @@ final class Voice {
     private var heardShort: [Float]?
     /// 방금 들은 말이 기준 없이 섞인 덩어리였을 때, 그 안의 목소리마다(첫째, 둘째 차례로) 가장 긴 조각의 특징과 그 길이.
     private var heardVoices: [(print: [Float], seconds: Double)] = []
-    /// 섞였다고 서지 않은 덩어리에 낀 짧은 조각들. long 은 긴 조각들의 특징, lead 는 첫째 목소리 조각 가운데 가장 긴 것, short 는 짧은 조각들의 말소리.
+    /// 섞였다고 서지 않은 덩어리에 낀 짧은 조각들. long 은 긴 조각들의 특징, lead 는 첫째 목소리 조각 가운데 가장 긴 것, short 는 마지막 긴 조각보다 뒤의 짧은 조각들의 말소리.
     private typealias Aside = (long: [[Float]], lead: (print: [Float], seconds: Double), short: [[Float]])
     /// 방금 들은 말에 짧은 조각이 끼어 있었으면 그 조각들. 쉬는 중의 말에서만 있다.
     private var heardAside: Aside?
@@ -177,15 +177,26 @@ final class Voice {
 
     /// 앞뒤의 조용한 부분을 뺀 소리. 침묵이 섞이면 목소리 특징이 흐려진다. 가운데의 쉼은 그대로 둔다.
     static func voiced(_ samples: ArraySlice<Float>) -> [Float] {
-        let frame = 320
+        let (levels, floor) = loudness(samples)
+        guard let first = levels.firstIndex(where: { $0 >= floor }), let last = levels.lastIndex(where: { $0 >= floor }) else { return [] }
+        return Array(samples[(samples.startIndex + first * frame)..<min(samples.startIndex + (last + 1) * frame, samples.endIndex)])
+    }
+
+    /// 가운데 쉼까지 빼고 말소리 틀만 이은 소리. 짧은 소리는 가운데 쉼이 차지하는 몫이 커서 특징이 더 흐려진다.
+    static func spoken(_ samples: [Float]) -> [Float] {
+        let (levels, floor) = loudness(samples[...])
+        return levels.indices.filter { levels[$0] >= floor }.flatMap { samples[($0 * frame)..<min(($0 + 1) * frame, samples.count)] }
+    }
+
+    private static let frame = 320
+    /// 20ms 틀마다의 소리 크기와 목소리로 보는 바닥값.
+    private static func loudness(_ samples: ArraySlice<Float>) -> (levels: [Float], floor: Float) {
         let levels = stride(from: samples.startIndex, to: samples.endIndex, by: frame).map { i -> Float in
             let part = samples[i..<min(i + frame, samples.endIndex)]
             return (part.reduce(0) { $0 + $1 * $1 } / Float(part.count)).squareRoot()
         }
         // 마이크 쪽에서 목소리로 보는 바닥값과, 이 조각에서 가장 큰 소리의 15% 가운데 큰 쪽.
-        let floor = max(0.004, (levels.max() ?? 0) * 0.15)
-        guard let first = levels.firstIndex(where: { $0 >= floor }), let last = levels.lastIndex(where: { $0 >= floor }) else { return [] }
-        return Array(samples[(samples.startIndex + first * frame)..<min(samples.startIndex + (last + 1) * frame, samples.endIndex)])
+        return (levels, max(0.004, (levels.max() ?? 0) * 0.15))
     }
 
     /// 조각마다 목소리를 견줘, 한 덩어리 안에서 목소리가 분명히 바뀌었으면 사실을 남기고 true 를 돌려준다.
@@ -265,7 +276,10 @@ final class Voice {
                 // 말소리가 0.5초 못 되는 조각은 잴 수 없어 없는 것으로 친다. 긴 조각이 없으면 견줄 데가 없어 하던 대로 한다.
                 let long = parts.indices.compactMap { prints[$0] }
                 let lead = parts.indices.filter { parts[$0].kind == .voice(1) && prints[$0] != nil }.max { parts[$0].seconds < parts[$1].seconds }
-                let short = parts.indices.filter { parts[$0].kind == .tooShort && parts[$0].seconds >= Self.seedShortest }.suffix(Self.most)
+                // 비서에게 한 말은 덩어리 끝에 오고 옆 소리는 앞에 붙는다. 마지막 긴 조각보다 뒤의 짧은 조각만 덩어리 전체의 목소리를 의심할 증거로 본다.
+                // 긴 조각 앞이나 사이의 짧은 조각이 달라도, 끝에서 길게 말한 사람이 덩어리의 대부분이라 하던 대로 둔다.
+                let last = parts.indices.last { prints[$0] != nil } ?? parts.count
+                let short = parts.indices.filter { $0 > last && parts[$0].kind == .tooShort && parts[$0].seconds >= Self.seedShortest }.suffix(Self.most)
                 if let lead, let p = prints[lead], !short.isEmpty {
                     heardAside = (long, (p, parts[lead].seconds), short.map { clips[$0] })
                 }
@@ -515,26 +529,37 @@ final class Voice {
                 onLog("두뇌의 지목으로 기준 후보를 \(picked)번째 목소리로 좁힘")
             }
             // 짧은 조각이 낀 덩어리로 일이 시작되면, 그 조각이 긴 조각과 같은 사람인지 지금 잰다. 짧은 조각의 특징은 약해서 넉넉한 한계로 본다.
-            // 다르다고 잰 조각이 있으면 덩어리 전체의 목소리를 기준으로 삼지 않고, 조각들의 목소리를 씨앗으로 두고 모두 받는다.
+            // 다르다고 잰 조각이 있으면 덩어리 전체의 목소리를 기준으로 삼지 않고, 긴 조각과 다르다고 잰 조각의 목소리를 씨앗으로 두고 모두 받는다.
             // 섞인 덩어리에만 쓰는 지목이 닿지 않게 지목 뒤에 둔다.
+            var unsure = false
             if boss == nil, said.idle, said.print != nil, let aside = said.aside, let diarizer {
                 let began = Date()
                 var weak: [(print: [Float], seconds: Double)] = []
-                var far = false
                 var seen: [String] = []
-                for sound in aside.short {
+                for clip in aside.short {
+                    // 조각 경계에 따라 가운데 쉼이 들어와 같은 사람도 멀게 나온다. 쉼을 빼고 재고, 그러고도 말소리가 모자라면 잴 수 없어 없는 것으로 친다.
+                    let sound = Self.spoken(clip)
+                    let seconds = Double(sound.count) / 16000
+                    guard seconds >= Self.seedShortest else {
+                        seen.append(String(format: "재지 않음 (말소리 %.1f초)", seconds))
+                        continue
+                    }
                     verdictTally.parts += 1
-                    guard let made = try? diarizer.extractSpeakerEmbedding(from: sound), diarizer.validateEmbedding(made) else { continue }
+                    guard let made = try? diarizer.extractSpeakerEmbedding(from: sound), diarizer.validateEmbedding(made) else {
+                        seen.append(String(format: "뽑지 못함 (%.1f초)", seconds))
+                        continue
+                    }
                     let d = aside.long.map { Self.distance($0, made) }.min() ?? 0
-                    weak.append((made, Double(sound.count) / 16000))
-                    seen.append(String(format: "%.2f (%.1f초)", d, Double(sound.count) / 16000))
-                    if d >= Self.seedLimit { far = true }
+                    seen.append(String(format: "%.2f (%.1f초)", d, seconds))
+                    // 긴 조각과 같은 사람으로 잰 짧은 조각은 씨앗에 더하는 것이 없고 넓은 한계로 남을 받아들일 여지만 늘린다.
+                    if d >= Self.seedLimit { weak.append((made, seconds)) }
                 }
                 verdictTally.ms = Date().timeIntervalSince(began) * 1000
                 onLog("짧은 조각과 긴 조각의 거리: " + (seen.isEmpty ? "잴 수 없음" : seen.joined(separator: " / ")))
-                if far {
+                if !weak.isEmpty {
                     onLog("짧은 조각의 목소리가 긴 조각과 달라 덩어리 전체를 일을 시킨 목소리로 삼지 않음")
                     said.print = nil
+                    unsure = true
                     // 긴 조각은 첫째 목소리의 가장 긴 것 하나만 씨앗으로 둔다. 가리지 못한 긴 조각은 목소리로 세지 않는다.
                     said.voices = [aside.lead] + weak
                     // 누구 말인지 모르는 덩어리라 주인을 정하는 셈에도 넣지 않는다.
@@ -559,7 +584,7 @@ final class Voice {
                     }
                 } else if said.idle {
                     openStart = true
-                    onLog("짧은 말로 시작된 일이라 기준 목소리가 설 때까지 모두 받음")
+                    onLog(unsure ? "누구 말인지 확인되지 않은 덩어리로 시작된 일이라 기준 목소리가 설 때까지 모두 받음" : "짧은 말로 시작된 일이라 기준 목소리가 설 때까지 모두 받음")
                     // 시작한 말의 말소리가 넉넉하면 그 목소리를 씨앗으로 둔다. 두뇌로 넘긴 뒤라 여기서 뽑아도 늦어지는 것이 없다.
                     // 목소리가 섞인 덩어리로 시작됐으면 그 안의 목소리들이 씨앗이다. 긴 조각의 특징은 기준이 선 뒤와 같은 한계로 본다.
                     seeds = said.voices.map { ($0.print, $0.seconds >= Self.pairStrong ? Self.limit : Self.seedLimit) }
