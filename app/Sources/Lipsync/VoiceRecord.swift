@@ -79,7 +79,8 @@ enum VoiceTools {
         }
     }
 
-    static func real(_ url: URL) -> URL { url.standardizedFileURL.resolvingSymlinksInPath() }
+    /// 상대 경로는 지금 폴더에 붙여 절대 경로로 바꾼 뒤 푼다. 그래야 위로 올라가는 되풀이가 뿌리(/)에서 끝난다.
+    static func real(_ url: URL) -> URL { url.absoluteURL.standardizedFileURL.resolvingSymlinksInPath() }
 
     static func run(_ args: [String]) async -> Never {
         let o = parse(args)
@@ -132,6 +133,16 @@ enum ClipStore {
     }
 
     static let kinds = ["owner", "ambient", "mixed"]
+
+    /// 묶음 이름으로 쓸 수 없는 까닭. 쓸 수 있으면 nil.
+    static func setNameProblem(_ name: String) -> String? {
+        if name.isEmpty { return "빈 이름" }
+        if name.hasPrefix(".") { return "점으로 시작하는 이름(숨은 폴더가 됨)" }
+        if name.hasPrefix("bench-") { return "bench- 로 시작하는 이름(분석 결과 폴더와 겹침)" }
+        if name.contains(where: { $0 == "/" || $0 == ":" }) { return "폴더 구분 글자(/ 나 :)가 있음" }
+        if name.contains(where: \.isWhitespace) { return "빈칸이나 탭이 있음(exclude.txt 와 clips.tsv 를 깨뜨림)" }
+        return nil
+    }
 
     private static func encoder() -> JSONEncoder {
         let e = JSONEncoder()
@@ -220,6 +231,8 @@ final class VoiceRecorder {
     private var fromSource = 0
     /// 마지막으로 넘어온 덩어리 뒤에 받아쓰기가 낸 중간 글. 파일이 끝났는데 남아 있으면 마지막 말이 덩어리로 넘어오지 않은 것이다.
     private var leftover: String?
+    /// 그 중간 글이 왔을 때의 lastClip. 그 뒤 lastClip 이 바뀌었는데 덩어리가 넘어오지 않았으면, Ears 가 마디를 잘라 놓고 추임새라 넘기지 않은 것이다(앱도 같다).
+    private var clipAtLeftover: [Float] = []
 
     private init(folder: URL, session: String) {
         self.folder = folder
@@ -231,7 +244,7 @@ final class VoiceRecorder {
     static func run(root: URL, _ o: VoiceTools.Options) async -> Never {
         guard let name = o.set, let kind = o.kind else { VoiceTools.refuse("--voice-record 에는 --set 과 --kind 가 있어야 함") }
         guard ClipStore.kinds.contains(kind) else { VoiceTools.refuse("--kind 는 owner, ambient, mixed 가운데 하나") }
-        guard !name.contains("/"), !name.contains(":"), name != ".", name != "..", !name.hasPrefix("bench-") else { VoiceTools.refuse("묶음 이름에 쓸 수 없는 글자가 있거나 bench- 로 시작함") }
+        if let why = ClipStore.setNameProblem(name) { VoiceTools.refuse("묶음 이름 \"\(name)\": \(why)") }
         let echo: Bool
         switch o.echo {
         case nil, "on": echo = true
@@ -273,7 +286,10 @@ final class VoiceRecorder {
             if old.samples >= 24000 { me.enrollable += 1 }
         }
         let ears = Ears()
-        ears.onPartial = { me.leftover = $0 }
+        ears.onPartial = {
+            me.leftover = $0
+            me.clipAtLeftover = ears.lastClip
+        }
         ears.onUtterance = { text, rest in me.keep(ears.lastClip, text: text, rest: rest, lastVoice: ears.lastVoice) }
         print("묶음 \(name) (\(kind)), 판 \(me.session), 폴더 \(folder.path)")
         print("이 묶음에 이미 있는 덩어리: 1초 이상 \(me.decidable)개, 1.5초 이상 \(me.enrollable)개")
@@ -306,22 +322,30 @@ final class VoiceRecorder {
             try ClipStore.append(ClipStore.Session(session: me.session, started: began.timeIntervalSince1970, mode: "file", echoAsked: nil, echoOn: nil, sources: files.map(\.lastPathComponent)),
                                  to: folder.appending(path: "sessions.jsonl"))
         } catch { VoiceTools.fail("판의 기록을 남기지 못함: \(error.localizedDescription)") }
-        var empty: [String] = [], cut: [String] = []
+        var empty: [String] = [], cut: [String] = [], filler: [String] = []
         for file in files {
             me.source = file.lastPathComponent
             me.fromSource = 0
             me.leftover = nil
+            me.clipAtLeftover = ears.lastClip
             do { try await ears.play(file: file) } catch { VoiceTools.fail("\(file.lastPathComponent) 을 흘려 넣지 못함: \(error.localizedDescription)") }
             print("  \(file.lastPathComponent): 덩어리 \(me.fromSource)개")
             if me.fromSource == 0 { empty.append(file.lastPathComponent) }
             if let rest = me.leftover, !rest.isEmpty {
-                cut.append(file.lastPathComponent)
-                print("  알림: \(file.lastPathComponent) 의 마지막 말이 덩어리로 넘어오지 않음: \"\(rest)\"")
+                if ears.lastClip != me.clipAtLeftover {
+                    // Ears 가 마디를 잘랐는데 onUtterance 를 부르지 않았다. 추임새라 넘기지 않은 것이고 앱에서도 넘어가지 않는다.
+                    filler.append(file.lastPathComponent)
+                    print("  알림: \(file.lastPathComponent) 의 마지막 소리는 Ears 가 추임새로 보고 넘기지 않음(앱도 같음): \"\(rest)\"")
+                } else {
+                    cut.append(file.lastPathComponent)
+                    print("  알림: \(file.lastPathComponent) 의 마지막 말이 덩어리로 넘어오지 않음: \"\(rest)\"")
+                }
             }
         }
         print("끝. 넣은 파일 \(files.count)개, 이 판에 남긴 덩어리 \(me.index)개. 이 묶음: 1초 이상 \(me.decidable)개, 1.5초 이상 \(me.enrollable)개")
         print("덩어리가 하나도 나오지 않은 파일: \(empty.isEmpty ? "없음" : empty.joined(separator: ", "))")
         print("마지막 말이 덩어리로 넘어오지 않은 파일: \(cut.isEmpty ? "없음" : cut.joined(separator: ", "))")
+        print("마지막 소리를 Ears 가 추임새로 보고 넘기지 않은 파일: \(filler.isEmpty ? "없음" : filler.joined(separator: ", "))")
         exit(0)
     }
 
