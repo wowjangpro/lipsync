@@ -17,6 +17,8 @@ function check(name: string, got: unknown, want: unknown) {
 const CHILD = join(import.meta.dirname, 'exit-child.ts')
 const BIG_LINE = JSON.stringify({ t: 'say', text: 'a'.repeat(300_000) }) + '\n'
 const dir = mkdtempSync(join(tmpdir(), 'lipsync-exit-check-'))
+// 도중에 끝나도 흔적 폴더를 남기지 않는다.
+process.on('exit', () => rmSync(dir, { recursive: true, force: true }))
 let n = 0
 
 interface Run { code: number | null; signal: string | null; out: string; trace: string[]; ms: number }
@@ -66,7 +68,8 @@ function run(mode: string, sig = '', { read = true, closeOnReady = false } = {})
 }
 
 const exits = (r: Run) => r.trace.filter((l) => l.startsWith('exit ')).map((l) => Number(l.split(' ')[1]))
-const at = (r: Run, what: string) => Number(r.trace.find((l) => l.startsWith(what))?.split(' ').at(-1) ?? NaN)
+/** 흔적에서 그 줄이 몇 번째인지. 없으면 -1. 같은 밀리초에 찍혀도 적힌 차례는 일어난 차례다. */
+const order = (r: Run, what: string) => r.trace.findIndex((l) => l.startsWith(what))
 const left = (r: Run) => Number(r.trace.find((l) => l.startsWith('남은 '))?.split(' ')[1] ?? 0)
 
 for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
@@ -76,7 +79,7 @@ for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
     check(`${sig}: 신호로 죽지 않고 나감`, { code: r.code, signal: r.signal }, { code, signal: null })
     check(`${sig}: exit 처리가 한 번`, exits(r), [code])
     check(`${sig}: 첫 신호 때 다 나가지 못한 줄이 있었음(미루는 길을 탐)`, left(r) > 0, true)
-    check(`${sig}: 미루는 사이에 둘째 신호가 닿은 뒤 나감`, at(r, 'exit') > at(r, '둘째 신호'), true)
+    check(`${sig}: 미루는 사이에 둘째 신호가 닿은 뒤 나감`, order(r, '둘째 신호') >= 0 && order(r, 'exit') > order(r, '둘째 신호'), true)
     check(`${sig}: 큰 줄을 다 보냄`, r.out.length === BIG_LINE.length && r.out === BIG_LINE, true)
     check(`${sig}: 신호 뒤에 보낸 줄은 나가지 않음`, r.out.includes('신호 뒤에 보낸 줄'), false)
   }
@@ -100,6 +103,5 @@ for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
   check('입력 닫힘, 다 나가지 못한 줄: 큰 줄을 다 보냄', r.out === BIG_LINE, true)
 }
 
-rmSync(dir, { recursive: true, force: true })
 console.log(`점검 ${checked}개 가운데 실패 ${failed}개`)
 process.exit(failed ? 1 : 0)
