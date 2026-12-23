@@ -993,6 +993,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: - 상태
 
     private func setBusy(_ on: Bool, clearsReply: Bool = true) {
+        // 쉬다가 바빠질 때만 새 일의 시작이다. 하던 일 도중의 덧말은 넘기지 않는다.
+        if on, !busy { tell(.task) }
         busy = on
         // 하던 일이 없어지면 그 일을 시킨 목소리는 잊는다. 다음 일은 글이나 일정으로 시작될 수도 있다.
         if !on, !keeping { voice.taskEnded() }
