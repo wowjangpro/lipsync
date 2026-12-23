@@ -341,7 +341,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.screensChanged() }
         }
-        op.approve = { [weak self] what, asked in await self?.ask(what, asked: asked) ?? false }
+        op.approve = { [weak self] what, asked, detail in await self?.ask(what, asked: asked, detail: detail) ?? false }
         op.clearWay = { [weak self] p in self?.panel.avoid(p) }
         op.onPoint = { [weak self] p in
             self?.ring.show(at: p)
@@ -927,9 +927,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: - 승인
 
-    private func ask(_ what: String, asked: Bool) async -> Bool {
+    /// detail: 물음 옆에 따로 보일 전문. 소리로 읽지 않고 감독에게도 가지 않는다.
+    private func ask(_ what: String, asked: Bool, detail: String? = nil) async -> Bool {
         // 일정으로 시작한 일이면 사용자가 자리에 없을 수 있다. 일정을 걸 때 미리 허락한 범위 안인지 감독이 먼저 본다.
-        if let allowed = running?.allowed, !allowed.isEmpty, permit == nil {
+        // 전문이 딸린 물음은 감독이 내용을 모르므로 미리 허락으로 넘기지 않는다.
+        if detail == nil, let allowed = running?.allowed, !allowed.isEmpty, permit == nil {
             let ok = await withCheckedContinuation { c in
                 permit = c
                 brain.permit(what, allowed: allowed)
@@ -940,7 +942,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         var scripted: [(at: Double, said: String)] = []
         if let probe {
             // 점검 실행: 승인하되, 환경 변수에 적은 낱말이 든 요청은 거절한다.
-            let denied = ProcessInfo.processInfo.environment["LIPSYNC_PROBE_DENY"].map { what.range(of: $0, options: .regularExpression) != nil } ?? false
+            let denied = ProcessInfo.processInfo.environment["LIPSYNC_PROBE_DENY"].map { Guard.denyText(what, detail: detail).range(of: $0, options: .regularExpression) != nil } ?? false
             // 점검: 승인을 기다리는 중에 넣을 대답을 적어 두었으면, 바로 정하지 않고 실제처럼 물음을 띄운 채 기다린다. "초|말;초|말" 꼴이고 초는 물음이 뜬 때부터 센다.
             if !denied {
                 scripted = (ProcessInfo.processInfo.environment["LIPSYNC_PROBE_ANSWER"] ?? "").split(separator: ";").compactMap { part in
@@ -950,7 +952,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             if scripted.isEmpty {
                 let ok = probe.approve && !denied
-                probe.log("승인 요청(\(asked ? "승인을 앞세움: 사용자가 시킨 일" : "취소를 앞세움")): \(what) -> \(ok ? "승인" : "거절")")
+                probe.log("승인 요청(\(asked ? "승인을 앞세움: 사용자가 시킨 일" : "취소를 앞세움")): \(what)\(detail.map { " (전문 \($0.count)자)" } ?? "") -> \(ok ? "승인" : "거절")")
                 return ok
             }
             probe.log("승인 요청(\(asked ? "승인을 앞세움: 사용자가 시킨 일" : "취소를 앞세움")): \(what) -> 물음을 띄우고 대답을 기다림")
@@ -958,9 +960,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         reply(false)
         approval.opened()
         model.favorsApprove = asked
+        model.questionDetail = detail
         model.question = what
-        // 점검 실행에서는 물음을 소리로 읽지 않는다.
-        if speaks, probe == nil { speaker.say("\(what), 실행할까요?") }
+        // 점검 실행에서는 물음을 소리로 읽지 않는다. 전문은 읽지 않는다.
+        if speaks, probe == nil { speaker.say(detail == nil ? "\(what), 실행할까요?" : "\(what). 전문을 확인하고 정해 주세요.") }
         probeAnswers = scripted.map { item in
             Task { [weak self] in
                 try? await Task.sleep(for: .seconds(item.at))
@@ -978,7 +981,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         let timeout = Task {
-            try? await Task.sleep(for: .seconds(45))
+            try? await Task.sleep(for: .seconds(detail.map { Guard.patience($0.count) } ?? 45))
             if !Task.isCancelled { reply(false) }
         }
         defer { timeout.cancel() }
@@ -988,6 +991,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func reply(_ ok: Bool) {
         model.question = nil
         model.questionNote = nil
+        model.questionDetail = nil
         approval.closed()
         probeAnswers.forEach { $0.cancel() }
         probeAnswers = []
