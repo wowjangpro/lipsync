@@ -978,15 +978,22 @@ if let path = value("--transcribe") {
                 try? await Task.sleep(for: .seconds(0.3))
                 say("가운데로 돌아옴")
             }
-            // 캐릭터를 숨기면 함께 숨고, 보이면 함께 돌아오는지 본다.
+            // 캐릭터를 숨기면 함께 숨고, 보이면 함께 돌아오는지 본다. 사건을 손으로 넘기지 않고 앱처럼 창이 알리는 것만으로 돈다.
+            panel.onShown = { bubble.set(hint.handle(.character(shown: $0))) }
             panel.orderOut(nil)
-            bubble.set(hint.handle(.character(shown: false)))
             try? await Task.sleep(for: .seconds(0.3))
             print("캐릭터 숨김: 상태 바 \(panel.isVisible ? "보임" : "감춤"), 말풍선 \(bubble.isShown ? "보임" : "감춤")")
             panel.orderFrontRegardless()
-            bubble.set(hint.handle(.character(shown: true)))
             try? await Task.sleep(for: .seconds(0.3))
-            say("캐릭터 다시 보임")
+            say("캐릭터 다시 보임(앞으로 냄)")
+            // 숨긴 채 글 칸을 열었다 닫아도 입술이 다시 보인다. 그때도 말풍선이 돌아와야 한다.
+            panel.orderOut(nil)
+            try? await Task.sleep(for: .seconds(0.3))
+            print("캐릭터 다시 숨김: 상태 바 \(panel.isVisible ? "보임" : "감춤"), 말풍선 \(bubble.isShown ? "보임" : "감춤")")
+            panel.typing(true)
+            panel.typing(false)
+            try? await Task.sleep(for: .seconds(0.3))
+            say("캐릭터 다시 보임(글 칸을 닫음)")
             // 입술을 실제로 누른다. 말풍선은 사라지고 입술은 남아 다시 눌려야 한다.
             let was = CGEvent(source: nil)?.location ?? .zero
             let lips = CGPoint(x: panel.frame.midX, y: h - panel.frame.maxY + 30)

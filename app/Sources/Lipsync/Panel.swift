@@ -401,6 +401,8 @@ final class StatusPanel: NSPanel {
     /// 창의 위 끝은 메뉴 막대 바로 밑에 둔다. 더 올리면 입술의 빛이 메뉴 막대에 반듯하게 잘려 네모처럼 보인다.
     static let lift: CGFloat = 3
     var wantsKey = false
+    /// 창이 보이게 되거나 감춰지면 그 값을 받는다. 앞으로 내거나 감추는 자리가 여럿이라 창이 한 곳에서 알린다.
+    var onShown: ((Bool) -> Void)?
     /// 가운데에서 옆으로 비켜 있는 거리. 0 이면 기본 자리.
     private var shift: CGFloat = 0
     private let model: PanelModel
