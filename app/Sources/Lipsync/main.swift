@@ -809,6 +809,21 @@ if let path = value("--transcribe") {
             set(m)
             return PanelView(model: m, wave: Wave()).frame(width: 400, height: 250, alignment: .top)
         }
+        /// 넓은 칸 가운데에 입술을 두고 옆에 말풍선을 놓는다. room 은 쓸 수 있는 화면의 오른쪽 끝 노릇을 한다.
+        @MainActor func hinted(room: CGFloat, _ set: (PanelModel) -> Void) -> some View {
+            let m = PanelModel()
+            set(m)
+            let cell = CGSize(width: 605, height: 120), margin = HintView.margin
+            let full = NSHostingView(rootView: HintView(text: Guide.hint)).fittingSize
+            let size = CGSize(width: full.width - margin * 2, height: full.height - margin * 2)
+            let lips = StatusPanel.lips(in: CGRect(origin: .zero, size: cell))
+            let spot = LipsHint.place(lips: lips, size: size, screen: CGRect(x: 0, y: 0, width: room, height: cell.height))
+            return PanelView(model: m, wave: Wave()).frame(width: cell.width, height: cell.height, alignment: .top)
+                .overlay(alignment: .topLeading) {
+                    HintView(text: Guide.hint, left: spot.left)
+                        .offset(x: spot.origin.x - margin, y: cell.height - spot.origin.y - size.height - margin)
+                }
+        }
         let grid = VStack(spacing: 10) {
             HStack(alignment: .top, spacing: 10) {
                 panel { _ in }
@@ -835,6 +850,11 @@ if let path = value("--transcribe") {
                 }
                 .frame(width: 400, height: 250, alignment: .top)
             }
+            // 켜는 법 말풍선. 오른쪽 꼴과, 화면 끝에 몰려 왼쪽으로 넘어간 꼴. 자리는 진짜 창과 같은 셈으로 놓는다.
+            HStack(alignment: .top, spacing: 10) {
+                hinted(room: 605) { $0.mode = .listening; $0.hearing = true; $0.heard = "크롬에서 오늘 날씨 찾아서 메모에 적어 줘" }
+                hinted(room: 500) { _ in }
+            }
         }
         .padding(20)
         .background(LinearGradient(colors: [Color(red: 0.16, green: 0.45, blue: 0.62), Color(red: 0.86, green: 0.84, blue: 0.80)], startPoint: .top, endPoint: .bottom))
@@ -851,7 +871,9 @@ if let path = value("--transcribe") {
         let m = PanelModel(), wave = Wave()
         // 단추는 그려질 때의 동작을 붙잡으므로 창을 만들기 전에 정해 둔다.
         var pressed = 0
-        m.onToggle = { pressed += 1 }
+        // --hint 가 누름을 말풍선에 알릴 때 쓴다.
+        var onPress: () -> Void = {}
+        m.onToggle = { pressed += 1; onPress() }
         let panel = StatusPanel(model: m, wave: wave)
         panel.place()
         // --white: 밝은 바탕에서 어떻게 보이는지 보려고 뒤에 흰 창을 깐다.
@@ -888,6 +910,84 @@ if let path = value("--transcribe") {
                 wave.push(on ? 0.5 : 0, voiced: on)
                 try? await Task.sleep(for: .seconds(0.03))
             }
+        }
+        // --hint: 켜는 법 말풍선을 진짜 창으로 띄워 자리와 누름을 본다. 조건 값은 메모리에만 적고 사용자 설정은 읽지도 쓰지도 않는다.
+        if CommandLine.arguments.contains("--hint") {
+            var saved = LipsHint.Saved()
+            var hint = LipsHint(read: { saved }, write: { saved = $0 })
+            let bubble = HintBubble(panel: panel)
+            onPress = { bubble.set(hint.handle(.pressed)) }
+            /// 입술과 말풍선이 함께 들어오게 창보다 양옆으로 넓게 찍는다.
+            @MainActor func wide(_ name: String) async {
+                try? await Task.sleep(for: .seconds(0.5))
+                let g = panel.frame
+                let t = Process()
+                t.executableURL = URL(filePath: "/usr/sbin/screencapture")
+                t.arguments = ["-x", "-R", "\(Int(g.minX) - 130),\(Int(h - g.maxY)),\(Int(g.width) + 260),140", "\(dir)/\(name).png"]
+                try? t.run()
+                t.waitUntilExit()
+            }
+            /// 말풍선과 입술, 알약 자리의 사실을 적는다.
+            @MainActor func say(_ name: String) {
+                let lips = StatusPanel.lips(in: panel.frame), b = bubble.frame, s = panel.solid
+                // 알약과 그 아래 것들의 자리: 그려진 내용에서 입술 아래 끝의 12pt 위부터 아래.
+                let below = CGRect(x: s.minX, y: s.minY, width: s.width, height: max(0, lips.minY + LipsHint.tuck - s.minY))
+                let screen = panel.screen?.visibleFrame ?? .zero
+                let mid = CGPoint(x: b.midX, y: h - b.midY)
+                print("\(name): 말풍선 \(bubble.isShown ? "보임" : "감춤"), \(bubble.isLeft ? "왼쪽" : "오른쪽"), 네모 x \(Int(b.minX))~\(Int(b.maxX)) y \(Int(b.minY))~\(Int(b.maxY)), 입술과 겹침 \(b.intersects(lips) ? "예" : "아니오"), 알약 자리와 겹침 \(b.intersects(below) ? "예" : "아니오"), 화면 안 \(screen.contains(b) ? "예" : "아니오"), 말풍선 자리가 우리 창으로 잡힘 \(ours(mid))")
+            }
+            @MainActor func click(_ p: CGPoint) async {
+                CGWarpMouseCursorPosition(p)
+                try? await Task.sleep(for: .seconds(0.4))
+                let src = CGEventSource(stateID: .hidSystemState)
+                for type in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
+                    let e = CGEvent(mouseEventSource: src, mouseType: type, mouseCursorPosition: p, mouseButton: .left)
+                    if type != .mouseMoved { e?.setIntegerValueField(.mouseEventClickState, value: 1) }
+                    e?.post(tap: .cghidEventTap)
+                    try? await Task.sleep(for: .seconds(0.15))
+                }
+                try? await Task.sleep(for: .seconds(0.3))
+            }
+            bubble.set(hint.handle(.launch))
+            await wide("hint-1-off")
+            say("꺼짐")
+            m.mode = .listening; m.hearing = true
+            bubble.set(hint.handle(.mode(.listening)))
+            m.heard = "크롬에서 오늘 날씨 찾아서 메모에 적어 줘"
+            await wide("hint-2-heard")
+            say("듣는 중 + 들은 말")
+            m.heard = ""
+            // 화면 오른쪽 끝으로 밀면 왼쪽으로 넘어가는지, 가운데로 돌아오면 오른쪽으로 돌아오는지 본다.
+            if let s = panel.screen?.visibleFrame {
+                panel.setFrameOrigin(.init(x: s.maxX - panel.frame.width / 2 - 60, y: panel.frame.minY))
+                await wide("hint-3-edge")
+                say("오른쪽 끝으로 밂")
+                panel.place()
+                try? await Task.sleep(for: .seconds(0.3))
+                say("가운데로 돌아옴")
+            }
+            // 캐릭터를 숨기면 함께 숨고, 보이면 함께 돌아오는지 본다.
+            panel.orderOut(nil)
+            bubble.set(hint.handle(.character(shown: false)))
+            try? await Task.sleep(for: .seconds(0.3))
+            print("캐릭터 숨김: 상태 바 \(panel.isVisible ? "보임" : "감춤"), 말풍선 \(bubble.isShown ? "보임" : "감춤")")
+            panel.orderFrontRegardless()
+            bubble.set(hint.handle(.character(shown: true)))
+            try? await Task.sleep(for: .seconds(0.3))
+            say("캐릭터 다시 보임")
+            // 입술을 실제로 누른다. 말풍선은 사라지고 입술은 남아 다시 눌려야 한다.
+            let was = CGEvent(source: nil)?.location ?? .zero
+            let lips = CGPoint(x: panel.frame.midX, y: h - panel.frame.maxY + 30)
+            await click(lips)
+            await wide("hint-4-pressed")
+            print("입술 누름: 눌린 횟수 \(pressed), 말풍선 \(bubble.isShown ? "보임" : "감춤"), 상태 바 \(panel.isVisible ? "보임" : "감춤"), 눌러 봄 \(saved.done ? "예" : "아니오"), 뜬 실행 \(saved.shows)")
+            await click(lips)
+            print("다시 누름: 눌린 횟수 \(pressed), 입술이 우리 창으로 잡힘 \(ours(lips))")
+            CGWarpMouseCursorPosition(was)
+            // 같은 저장 값으로 새 실행을 흉내 내도 뜨지 않아야 한다.
+            var again = LipsHint(read: { saved }, write: { saved = $0 })
+            print("같은 값으로 다시 평가: \(again.handle(.launch) ? "뜸" : "안 뜸")")
+            exit(0)
         }
         // --avoid: 가리고 있는 점을 주면 옆으로 비키는지, 끝나면 가운데로 돌아오는지 본다.
         if CommandLine.arguments.contains("--avoid") {
