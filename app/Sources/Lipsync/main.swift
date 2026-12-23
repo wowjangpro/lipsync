@@ -1402,6 +1402,38 @@ if let path = value("--transcribe") {
     RunLoop.main.run()
 } else if arguments.first == "--hint-check" {
     // 점검: 켜는 법 말풍선이 뜨고 사라지는 조건과 자리 셈을 화면 없이 몬다. 저장은 메모리 값에만 하고 사용자 설정은 읽지도 쓰지도 않는다.
+} else if arguments.first == "--launch-check" {
+    // 점검: 보통 실행이 받는 인자를 가리는 셈을 화면 없이 본다. 앱을 띄우지 않는다.
+    var failed = 0, checked = 0
+    func check(_ name: String, _ args: [String], _ want: String?) {
+        checked += 1
+        let got = Launch.unknown(in: args)
+        if got != want { failed += 1 }
+        print("\(got == want ? "통과" : "실패") | \(name) | 기대 \(want ?? "받아들임") | 나온 것 \(got ?? "받아들임")")
+    }
+    check("인자 없음", [], nil)
+    check("--do 와 값", ["--do", "계산기 열어 줘"], nil)
+    check("--do-audio 와 값", ["--do-audio", "/tmp/a.wav"], nil)
+    check("--do 와 값, --dry-run, --approve, --stop-after 와 값", ["--do", "메모 열어 줘", "--dry-run", "--approve", "--stop-after", "30"], nil)
+    check("홀로 쓰는 것이 앞에 와도", ["--approve", "--dry-run", "--do-audio", "/tmp/a.wav", "--stop-after", "5"], nil)
+    check("--do 의 값이 줄표 둘로 시작해도 값", ["--do", "--approve"], nil)
+    check("오타 난 옵션", ["--hint-chek"], "--hint-chek")
+    check("아는 옵션 뒤의 오타", ["--do", "메모 열어 줘", "--aprove"], "--aprove")
+    check("값이 빠진 그림 옵션", ["--guide-shot"], "--guide-shot")
+    check("첫 자리가 아닌 점검 옵션", ["x", "--hint-check"], "--hint-check")
+    check("--self-check 만", ["--self-check"], "--self-check")
+    check("값 없는 --do", ["--do"], "--do")
+    check("값 없는 --stop-after", ["--approve", "--stop-after"], "--stop-after")
+    check("값 없는 --do-audio", ["--do-audio"], "--do-audio")
+    check("시스템 인자: -NS 로 시작하는 것과 값", ["-NSDocumentRevisionsDebugMode", "YES"], nil)
+    check("시스템 인자: -psn 으로 시작하는 것", ["-psn_0_123456"], nil)
+    check("시스템 인자: -AppleLanguages 와 값", ["-AppleLanguages", "(ko)"], nil)
+    check("시스템 인자와 아는 옵션이 섞임", ["-NSQuitAlwaysKeepsWindows", "NO", "--do", "메모 열어 줘", "-AppleLocale", "ko_KR"], nil)
+    check("시스템 인자 뒤의 오타는 막음", ["-AppleLanguages", "(ko)", "--bogus"], "--bogus")
+    check("값 없는 시스템 인자 뒤의 오타도 막음", ["-psn_0_123456", "--bogus"], "--bogus")
+    // 통과해도 맺음 줄은 찍는다. 묶음 스크립트가 이 줄과 실패 줄만 걸러 본다.
+    print("점검 \(checked)개 가운데 실패 \(failed)개")
+    exit(failed == 0 ? 0 : 1)
     MainActor.assumeIsolated {
         var failed = 0, checked = 0
         func check(_ name: String, _ got: String, _ want: String) {
@@ -1566,20 +1598,8 @@ if let path = value("--transcribe") {
     }
 } else {
     // 보통 실행. 이 갈래가 아는 옵션 밖의 것이 있으면 뜨지 않고 끝낸다.
-    // 점검 옵션의 오타나 빠진 값이 여기로 떨어져 앱이 뜨면 화면과 마이크를 쓰고 사용자의 설정 값(말풍선이 뜬 횟수 등)을 건드린다.
-    let valued: Set = ["--do", "--do-audio", "--stop-after"], plain: Set = ["--dry-run", "--approve"]
-    var skip = false
-    for a in arguments {
-        // 값 자리는 무엇으로 시작하든 값이다.
-        if skip { skip = false; continue }
-        if valued.contains(a) { skip = true; continue }
-        if a.hasPrefix("--"), !plain.contains(a) {
-            print("모르는 옵션이거나 값이 빠졌다: \(a). 앱을 띄우지 않고 끝낸다.")
-            exit(2)
-        }
-    }
-    if skip, let last = arguments.last {
-        print("값이 빠졌다: \(last). 앱을 띄우지 않고 끝낸다.")
+    if let bad = Launch.unknown(in: arguments) {
+        print("모르는 옵션이거나 값이 빠졌다: \(bad). 앱을 띄우지 않고 끝낸다.")
         exit(2)
     }
     let controller = MainActor.assumeIsolated {
