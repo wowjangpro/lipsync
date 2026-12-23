@@ -1498,6 +1498,23 @@ if let path = value("--transcribe") {
 
         box = Box()
         h = run(box)
+        _ = play(&h, [.launch, .mode(.listening), .mode(.working), .mode(.listening)])
+        check("접은 뒤 같은 실행: 캐릭터를 숨겼다 보여도, 처음 설정을 다시 열었다 닫아도 안 뜸",
+              play(&h, [.character(shown: false), .character(shown: true), .onboarding(open: true), .onboarding(open: false)]), "감춤 감춤 감춤 감춤")
+        check("접은 뒤 같은 실행: 더 세지 않음", kept(box), "눌러 봄 아니오, 뜬 실행 1")
+        check("접은 뒤 입술을 누름: 안 뜸", play(&h, [.pressed]), "감춤")
+        check("접은 뒤 입술을 누름: 눌러 봄으로 적음", kept(box), "눌러 봄 예, 뜬 실행 1")
+        h = run(box)
+        check("접은 뒤 입술을 누름: 다음 실행에도 안 뜸", play(&h, [.launch]), "감춤")
+
+        // 순서의 뜻을 적어 두는 판이다. LipsHint 의 성질을 볼 뿐이고, Controller 가 사건을 이 순서로 넘기는지는 보지 않는다.
+        box = Box()
+        h = run(box)
+        check("실행 시작이 처음 설정 창 열림보다 먼저 오면 한순간 뜸", play(&h, [.launch, .onboarding(open: true)]), "뜸 감춤")
+        check("실행 시작이 먼저 오면 창 뒤에서 세어짐(그래서 창 열림을 먼저 넘긴다)", kept(box), "눌러 봄 아니오, 뜬 실행 1")
+
+        box = Box()
+        h = run(box)
         check("(라) 창 닫힘(일하는 중), 말하는 중, 일하는 중, 듣는 중: 같은 일이라 접지 않음",
               play(&h, [.onboarding(open: true), .launch, .mode(.listening), .mode(.working), .onboarding(open: false), .mode(.speaking), .mode(.working), .mode(.listening)]),
               "감춤 감춤 감춤 감춤 감춤 감춤 감춤 뜸")
