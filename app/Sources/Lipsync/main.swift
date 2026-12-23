@@ -984,22 +984,32 @@ if let path = value("--transcribe") {
                 try? await Task.sleep(for: .seconds(0.3))
                 say("가운데로 돌아옴")
             }
-            // 캐릭터를 숨기면 함께 숨고, 보이면 함께 돌아오는지 본다. 사건을 손으로 넘기지 않고 앱처럼 창이 알리는 것만으로 돈다.
+            // 캐릭터를 숨기면 함께 숨고, 보이면 함께 돌아오는지 본다.
+            // 숨길 때는 앱의 설정 스위치와 메뉴처럼 숨김 사건을 넘긴다. 다시 보일 때는 알림이나 글 칸처럼 사건을 넘기지 않고 창이 알리는 것에만 맡긴다.
             panel.onShown = { bubble.set(hint.handle(.character(shown: $0))) }
+            var wrong = 0
+            @MainActor func back(_ name: String) {
+                say(name)
+                if !bubble.isShown { wrong += 1 }
+                print("  \(bubble.isShown ? "맞음" : "틀림") | \(name) | 기대 말풍선 보임 | 나온 것 말풍선 \(bubble.isShown ? "보임" : "감춤")")
+            }
             panel.orderOut(nil)
+            bubble.set(hint.handle(.character(shown: false)))
             try? await Task.sleep(for: .seconds(0.3))
             print("캐릭터 숨김: 상태 바 \(panel.isVisible ? "보임" : "감춤"), 말풍선 \(bubble.isShown ? "보임" : "감춤")")
             panel.orderFrontRegardless()
             try? await Task.sleep(for: .seconds(0.3))
-            say("캐릭터 다시 보임(앞으로 냄)")
+            back("캐릭터 다시 보임(앞으로 냄)")
             // 숨긴 채 글 칸을 열었다 닫아도 입술이 다시 보인다. 그때도 말풍선이 돌아와야 한다.
             panel.orderOut(nil)
+            bubble.set(hint.handle(.character(shown: false)))
             try? await Task.sleep(for: .seconds(0.3))
             print("캐릭터 다시 숨김: 상태 바 \(panel.isVisible ? "보임" : "감춤"), 말풍선 \(bubble.isShown ? "보임" : "감춤")")
             panel.typing(true)
             panel.typing(false)
             try? await Task.sleep(for: .seconds(0.3))
-            say("캐릭터 다시 보임(글 칸을 닫음)")
+            back("캐릭터 다시 보임(글 칸을 닫음)")
+            print("다시 보임 두 대목 가운데 틀림 \(wrong)개")
             // 입술을 실제로 누른다. 말풍선은 사라지고 입술은 남아 다시 눌려야 한다.
             let was = CGEvent(source: nil)?.location ?? .zero
             let lips = CGPoint(x: panel.frame.midX, y: h - panel.frame.maxY + 30)
