@@ -298,15 +298,18 @@ enum Guard {
     private static func calls(_ t: String) -> [String] {
         let ns = t as NSString
         return shellCall.matches(in: t, range: NSRange(location: 0, length: ns.length)).prefix(40).map { m in
-            var depth = 0, opened = false, end = m.range.location
-            let limit = min(ns.length, m.range.location + 4000)
+            // 맞춘 곳이 여는 괄호로 끝나면 그 괄호부터 센다. 여러 줄에 걸쳐 맞춘 꼴(들여오는 줄과 호출)은 호출이 있는 줄부터가 자리다.
+            let last = NSMaxRange(m.range) - 1
+            let from = ns.character(at: last) == 40 ? max(m.range.location, ns.lineRange(for: NSRange(location: last, length: 0)).location) : m.range.location
+            var depth = 0, opened = false, end = ns.character(at: last) == 40 ? last : from
+            let limit = min(ns.length, end + 4000)
             while end < limit {
                 let c = ns.character(at: end)
                 if c == 40 { depth += 1; opened = true } else if c == 41, opened { depth -= 1; if depth <= 0 { break } }
                 else if c == 10, !opened, end >= NSMaxRange(m.range) { break }
                 end += 1
             }
-            return ns.substring(with: NSRange(location: m.range.location, length: min(end + 1, ns.length) - m.range.location))
+            return ns.substring(with: NSRange(location: from, length: min(end + 1, ns.length) - from))
         }
     }
     private static func hard(_ t: String) -> Bool { hit(hardWord, t) || hit(hardLine, t) }

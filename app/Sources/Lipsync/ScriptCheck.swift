@@ -185,6 +185,10 @@ enum ScriptCheck {
         check("막기: 이어 붙인 명령 뒤의 인자 없는 낱말", fate("os.system(\"ls; reboot\")"), block)
         check("막기: && 뒤의 인자 없는 낱말", fate("os.execute(\"ls && halt\")"), block)
         check("호출 밖에서 이어 붙인 낱말은 막지 않음", fate("os.system(\"ls\")\nx = \"a; reboot\""), shell)
+        // 다른 이름으로 들여온 os: 호출 자리는 들여오는 줄이 아니라 그 호출의 괄호다.
+        check("들여온 이름: 호출 밖의 값은 막지 않음", fate("import os as o\nnote = \"sudo make install\"\no.system(\"ls\")"), shell)
+        check("들여온 이름: 딴 호출의 값은 막지 않음", fate("import os as o\nplayer.run('reboot')\no.system(\"ls\")"), shell)
+        check("막기: 들여온 이름의 호출 안 sudo", fate("import os as o\nprint(\"hi\")\no.system(\"sudo ls\")"), block)
         // 셸 부르기와 지우기 꼴 몇 더.
         check("셸 부르기: 실행 환경의 exec", fate("Runtime.getRuntime().exec(\"ls\")"), shell)
         check("셸 부르기: 백틱에 싼 명령을 값으로 받음", fate("files = `ls -la`"), shell)
