@@ -162,10 +162,11 @@ final class Voice {
         return size > 0 ? mixed.map { $0 / size } : a
     }
 
-    /// 하던 일이 끝났다. 그 일을 시킨 목소리는 잊는다.
+    /// 하던 일이 끝났다. 그 일을 시킨 목소리는 잊는다. 멈춘 일의 기준 표에 든 그 목소리는 남긴다.
     func taskEnded() {
         if boss != nil { onLog("일이 끝나 일을 시킨 목소리를 잊음") }
         boss = nil
+        bossBase = nil
         openStart = false
         bossSoft = false
         seeds = []
@@ -193,6 +194,76 @@ final class Voice {
         guard Self.bossTakes(d) else { return false }
         if Self.follows(d, seconds: seconds) { self.boss = Self.blend(boss, print, 0.1) }
         return true
+    }
+
+    // MARK: - 멈춘 일의 기준 목소리
+
+    /// 일의 기준 목소리(주인, 또는 일을 시킨 목소리)에 번호를 붙여 든다. 일이 끝나 boss 를 잊어도 남겨, 멈춘 뒤 들린 말이 그 목소리인지 잴 수 있게 한다.
+    /// 두뇌가 멈춘 일에 그 번호를 묶는다. 파일로 남기지 않는다(앱을 다시 켜면 빈다).
+    private struct Base { var print: [Float]; var owner: Bool; var at: Date }
+    private var bases: [Int: Base] = [:]
+    private var lastBase = 0
+    private var ownerBase: Int?
+    private var bossBase: Int?
+    /// 표에 두는 기준의 수와 시간. 두뇌가 멈춘 일을 목록에 두는 2시간과 맞춘다.
+    private static let baseMost = 8
+    private static let baseKeep: TimeInterval = 2 * 60 * 60
+
+    private func pruneBases() {
+        bases = bases.filter { Date().timeIntervalSince($0.value.at) < Self.baseKeep }
+        while bases.count > Self.baseMost, let oldest = bases.min(by: { $0.value.at < $1.value.at })?.key { bases[oldest] = nil }
+        if let k = ownerBase, bases[k] == nil { ownerBase = nil }
+        if let k = bossBase, bases[k] == nil { bossBase = nil }
+    }
+
+    /// 지금 일의 기준 번호. 주인이 정해졌으면 주인, 익히는 중이면 일을 시킨 목소리(이름을 부른 말로 선 기준은 치지 않음). 없으면 nil.
+    /// 부를 때마다 그 번호의 특징과 때를 지금 것으로 고친다(따라가기로 고쳐진 기준을 쓰고, 2시간은 마지막으로 쓴 때부터 센다).
+    func taskBase() -> Int? {
+        pruneBases()
+        if state.mode == "locked", let owner = state.owner {
+            if ownerBase == nil { lastBase += 1; ownerBase = lastBase }
+            bases[ownerBase!] = Base(print: owner, owner: true, at: Date())
+            return ownerBase
+        }
+        if state.mode == "learning", let boss, !bossSoft {
+            if bossBase == nil { lastBase += 1; bossBase = lastBase }
+            bases[bossBase!] = Base(print: boss, owner: false, at: Date())
+            return bossBase
+        }
+        return nil
+    }
+
+    /// 방금 accepts 가 본 말을 표의 기준마다 견준다. 읽기만 하고 아무것도 바꾸지 않는다. 표가 비었으면 빈 표(두뇌가 묶음을 푼다).
+    func stopFacts() -> [Int: Speaker] {
+        pruneBases()
+        let usable = state.mode != "off" && (diarizer != nil || pretendModel)
+        return bases.mapValues { Self.stopFact(base: $0.print, owner: $0.owner, print: usable ? heardPrint : nil, mixed: heardMixed) }
+    }
+
+    /// 목소리를 잴 수 없는 마이크 말(소리 없이 넣은 말 등). 표의 기준마다 unsure.
+    func unsureFacts() -> [Int: Speaker] {
+        pruneBases()
+        return bases.mapValues { _ in .unsure }
+    }
+
+    /// 멈춘 일의 기준 하나와 들은 말의 특징을 견준다. 한계는 그 기준이 일하는 중에 쓰던 것: 주인은 문의 한계, 일을 시킨 목소리는 fromBoss 의 한계.
+    /// 특징이 없거나(짧음, 꺼짐, 모델 없음) 한 덩어리 안에서 목소리가 바뀌었으면 가릴 수 없음.
+    static func stopFact(base: [Float], owner: Bool, print: [Float]?, mixed: Bool) -> Speaker {
+        guard let print, !mixed else { return .unsure }
+        let d = distance(base, print)
+        return (owner ? ownerTakes(d) : bossTakes(d)) ? .known : .other
+    }
+
+    /// 두뇌로 가는 말에 실을 목소리 사실. 마이크 말은 기준마다의 값(표가 비었어도 빈 표), 손으로 넣은 말(글 칸, 화면 단추)은 "typed".
+    static func heardField(spoken: Bool, facts: [Int: Speaker]) -> Any {
+        spoken ? Dictionary(uniqueKeysWithValues: facts.map { (String($0.key), $0.value == .known ? "known" : $0.value == .other ? "other" : "unsure") }) : "typed"
+    }
+
+    /// 기준이 틀렸다고 사용자가 했거나(다시 배우기) 목소리 구분을 껐다. 앞 기준으로 막지 않게 표를 비운다.
+    private func dropBases() {
+        bases = [:]
+        ownerBase = nil
+        bossBase = nil
     }
 
     // MARK: - 한 덩어리 안의 목소리 바뀜
@@ -591,6 +662,7 @@ final class Voice {
         guard taken.count >= Self.sentences.count else { return false }
         let owner = taken.enumerated().dropFirst().reduce(taken[0]) { Self.blend($0, $1.element, 1 / Float($1.offset + 1)) }
         state = State(mode: "locked", owner: owner, groups: [])
+        ownerBase = nil
         sent = [:]
         passed = nil
         skipped = []
@@ -705,6 +777,7 @@ final class Voice {
             } else if bossSoft, said.named, let print = said.print {
                 boss = print
                 bossSoft = false
+                bossBase = nil
                 onLog("이름을 부른 목소리로 일을 시킨 목소리를 바꿈")
             }
         }
@@ -714,6 +787,7 @@ final class Voice {
         let total = state.groups.reduce(0) { $0 + $1.asked }
         if total >= Self.need, let top = state.groups.max(by: { $0.asked < $1.asked }), Double(top.asked) >= Double(total) * 0.7 {
             state = State(mode: "locked", owner: top.center, groups: [])
+            ownerBase = nil
             sent = [:]
             onDecided("지금까지 일을 가장 많이 시킨 목소리를 주인으로 정했습니다. 이제 이 목소리의 말만 듣겠습니다. 아니면 글로 \"목소리 다시 배워\"라고 입력해 주세요.")
         }
@@ -757,11 +831,13 @@ final class Voice {
         switch args["action"] as? String ?? "status" {
         case "relearn":
             state = State()
+            dropBases()
             passed = nil
             skipped = []
             sent = [:]
         case "off":
             state.mode = "off"
+            dropBases()
         case "on":
             state.mode = state.owner == nil ? "learning" : "locked"
         case "mine":
@@ -800,6 +876,21 @@ extension Voice {
             heardUnconfirmed = Self.measure(base: base, lengths: pieces.map { _ in 2 }) { pieces[$0] }.doubted
         }
     }
+
+    /// 점검 전용(--approve-check). 익히는 중 일하는 상태와 일을 시킨 목소리, 방금 들은 말을 넣는다. 일을 시킨 목소리가 새로 선 것으로 친다(새 기준 번호). 모델이 있는 것으로 친다.
+    func checkWorking(boss: [Float], soft: Bool = false, heard: [Float]?, mixed: Bool = false) {
+        pretendModel = true
+        state.mode = "learning"
+        self.boss = boss
+        bossSoft = soft
+        bossBase = nil
+        heardPrint = heard
+        heardMixed = mixed
+    }
+    /// 점검 전용. 표의 기준을 seconds 만큼 오래된 것으로 만든다.
+    func checkAge(_ seconds: TimeInterval) { for k in bases.keys { bases[k]!.at.addTimeInterval(-seconds) } }
+    /// 점검 전용. 사실 계산이 바꾸지 않아야 할 것(heardPrint, boss, 주인).
+    var checkHeld: [[Float]?] { [heardPrint, boss, state.owner] }
 
     /// 자리마다 한계를 거리 값만으로 본다(--self-check, 모델 없이). 문과 미리 가리기의 주인 갈래만 0.51 이고 나머지는 0.45 그대로인지.
     static func limitCheck() -> (count: Int, failed: [String]) {

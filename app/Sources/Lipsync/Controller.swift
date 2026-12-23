@@ -348,7 +348,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 return
             }
             // 한 덩어리 안에서 목소리가 바뀌었으면 어느 부분이 누구 목소리인지도 함께 넘긴다.
-            self.utterance(t, spoken: true, rest: rest, voices: self.voice.heardNote)
+            // 멈춘 일의 기준마다 이 말의 목소리를 잰다(heardPrint 가 넘기며 지워지기 전에).
+            self.utterance(t, spoken: true, rest: rest, voices: self.voice.heardNote, heard: self.voice.stopFacts())
         }
         voice.onLog = { [weak self] in self?.probe?.log($0) }
         voice.onDecided = { [weak self] text in
@@ -459,7 +460,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// 들은 말은 모두 Claude 에게 넘긴다. 앱은 뜻을 가리지 않는다.
     /// typed: 사용자가 글 칸에 직접 넣은 말이다. 글 칸에서 온 말만 켠다.
-    func utterance(_ text: String, spoken: Bool = false, rest: TimeInterval? = nil, voices: String? = nil, typed: Bool = false) {
+    func utterance(_ text: String, spoken: Bool = false, rest: TimeInterval? = nil, voices: String? = nil, typed: Bool = false, heard: [Int: Voice.Speaker]? = nil) {
         defer { op.release() }
         if !spoken { voice.clear() }
         // 이어지는 말인지는 쉰 시간으로 자르지 않고 Claude 가 정한다. 여기서는 사실만 넘긴다.
@@ -485,7 +486,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         let stopped = halted
         halted = false
-        askClaude(text, before: before, rest: rest, halted: stopped, spoken: spoken, voices: voices)
+        // 멈춘 일의 기준에 대한 목소리 사실. 마이크 말은 잰 것(재지 못했으면 모두 가릴 수 없음), 손으로 넣은 말은 "typed".
+        askClaude(text, before: before, rest: rest, halted: stopped, spoken: spoken, voices: voices, heard: Voice.heardField(spoken: spoken, facts: heard ?? voice.unsureFacts()))
     }
 
     private var lastHeard: String?
@@ -495,7 +497,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// 마이크로 들었고 아직 비서에게 한 말인지 가려지지 않은 말들.
     private var unjudged: [Int: String] = [:]
 
-    private func askClaude(_ text: String, fromApp: Bool = false, before: String? = nil, rest: TimeInterval? = nil, halted: Bool = false, spoken: Bool = false, voices: String? = nil) {
+    private func askClaude(_ text: String, fromApp: Bool = false, before: String? = nil, rest: TimeInterval? = nil, halted: Bool = false, spoken: Bool = false, voices: String? = nil, heard: Any? = nil) {
         if fromApp, probeTimeUp { resumedAfterStop += 1; probe?.log("정지 뒤에 앱이 스스로 일을 다시 시킴: \(text.prefix(60))") }
         guard brain.running else {
             setBusy(false)
@@ -511,6 +513,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let gated = spoken && !fromApp && !halted
         let waits = gated && (busy || op.realtime)
         if waits { unjudged[uid] = text } else { op.voiceCount += 1 }
+        let base = voice.taskBase()
         if fromApp { voice.clear() } else { voice.mark(uid, spoken: spoken) }
         // 가려지지 않은 말은 주변 소리일 수 있다. 알약에 떠 있는 하는 일을 지우지 않는다.
         // 일하던 중이 아니면 지운다. 사용자가 손을 떼기를 기다린다는 글이 일을 시작한 뒤에도 남으면 안 된다.
@@ -529,7 +532,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 if fresh { await op.remember() }
                 var screen: [String: Any] = ["text": o.text]
                 screen["image"] = o.image
-                brain.user(text, screen: screen, fromApp: fromApp, before: before, rest: rest, halted: halted, uid: fromApp ? nil : uid, spoken: gated, voices: voices)
+                brain.user(text, screen: screen, fromApp: fromApp, before: before, rest: rest, halted: halted, uid: fromApp ? nil : uid, spoken: gated, voices: voices, base: base, heard: fromApp ? nil : heard)
                 probe?.log("Claude 에 보냄" + sinceVoice)
             } catch {
                 show(error.localizedDescription)
@@ -866,7 +869,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         stoppedByUser = true
         if busy { stopping = true }
         // 일하는 중이 아니어도 알린다. 두뇌가 멈춘 것을 알아야 남은 일을 이어서 시키지 않는다.
-        brain.interrupt()
+        brain.interrupt(base: voice.taskBase())
         model.reply = "멈췄습니다."
     }
 

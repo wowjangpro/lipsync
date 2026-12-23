@@ -184,7 +184,7 @@ final class Brain {
         p?.terminate()
     }
 
-    func user(_ text: String, screen: [String: Any], fromApp: Bool, before: String? = nil, rest: TimeInterval? = nil, halted: Bool = false, uid: Int? = nil, spoken: Bool = false, voices: String? = nil) {
+    func user(_ text: String, screen: [String: Any], fromApp: Bool, before: String? = nil, rest: TimeInterval? = nil, halted: Bool = false, uid: Int? = nil, spoken: Bool = false, voices: String? = nil, base: Int? = nil, heard: Any? = nil) {
         var m: [String: Any] = ["t": "user", "text": text, "screen": screen, "fromApp": fromApp]
         // 마이크로 들은 말은 두뇌의 듣는 담당이 먼저 가린다.
         if spoken { m["spoken"] = true }
@@ -193,6 +193,10 @@ final class Brain {
         if halted { m["halted"] = true }
         // 한 덩어리 안에서 목소리가 바뀌었을 때만 붙는, 어느 부분이 누구 목소리인지 적은 한 줄.
         if let voices { m["voices"] = voices }
+        // 지금 일의 기준 목소리 번호. 두뇌가 멈추는 일에 묶는다.
+        if let base { m["base"] = base }
+        // 앱이 들고 있는 기준마다 이 말의 목소리가 같은지(known), 다른지(other), 가릴 수 없는지(unsure). 글 칸·화면 단추로 넣은 말은 "typed". 마이크 말이면 빈 표도 싣는다. 앱 소식에는 없다.
+        if let heard { m["heard"] = heard }
         send(m)
     }
     func watched(_ id: Int, ok: Bool) { send(["t": "watched", "id": id, "ok": ok]) }
@@ -215,7 +219,12 @@ final class Brain {
     func forget() { send(["t": "forget"]) }
     func unschedule(_ id: Int) { send(["t": "unschedule", "id": id]) }
     func untrust(_ host: String) { send(["t": "untrust", "host": host]) }
-    func interrupt() { send(["t": "interrupt"]) }
+    func interrupt(base: Int? = nil) {
+        var m: [String: Any] = ["t": "interrupt"]
+        // 멈출 때 하던 일의 기준 목소리 번호. 두뇌가 멈추는 일에 묶는다.
+        if let base { m["base"] = base }
+        send(m)
+    }
     func result(id: Int, text: String, image: String?, error: Bool, place: [String: String]? = nil, film: String? = nil) {
         var m: [String: Any] = ["t": "result", "id": id, "text": text, "error": error]
         m["image"] = image
