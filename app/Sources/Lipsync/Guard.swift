@@ -202,51 +202,62 @@ enum Guard {
     /// 셸을 부르는 꼴.
     private static let shellCall = rxs([
         #"\bos\s*\.\s*(system|popen|exec[lv]p?e?|spawn[lv]p?e?|posix_spawnp?|startfile|execute)\s*\("#,
-        #"\bsubprocess\s*\.\s*\w|\b(from|import)\s+subprocess\b|\bfrom\s+os\s+import\s[^\n]*\b(system|popen|exec[lv]p?e?|spawn[lv]p?e?)\b"#,
+        #"\bsubprocess\.\w|\b(from|import)\s+subprocess\b|\bfrom\s+os\s+import\s[^\n]*\b(system|popen|exec[lv]p?e?|spawn[lv]p?e?)\b"#,
         #"\bio\s*\.\s*popen\s*\("#,
         #"\bchild_process\b|\b(execSync|spawnSync|execFileSync|execFile)\s*\("#,
         #"\b(doShellScript|callSystem)\s*\("#,
-        #"(?i:\bdo\s+shell\s+script\b)"#,
-        #"(?<![\w.:>$@])(system|shell_exec|popen|passthru|proc_open)\("#, #"(?<![\w.:>$@])system\s+["'`]"#,
+        #"(?i:\bdo\s+shell\s+script\b|\bdo\s+script\s+")"#,
+        #"\b(Kernel|IO|Open3|Process)\s*\.\s*(system|popen[23]?e?|spawn|exec|capture[23]e?)\b|\bqx[({\[/]"#,
+        // 괄호 붙은 홑 system 은 보통 글에도 있어, 인자가 따옴표 글이거나 이름 하나일 때만 본다.
+        #"(?<![\w.:>$@])(shell_exec|popen|passthru|proc_open)\("#, #"(?<![\w.:>$@])system(\(\s*(["'`$]|[A-Za-z_]\w*\s*\))|\s+["'`])"#,
         // 서식 문자열의 홑 %x 는 보지 않는다.
         #"%x[({\[]"#,
         #"\bgetRuntime\s*\(\s*\)\s*\.\s*exec\s*\(|\bProcessBuilder\s*\(|\bexec\s*\.\s*Command\s*\("#,
-        #"(^|[\s;&|(`"',\[])(ba|z|da|k|fi)?sh["',\s]+-[a-z]*c\b"#, #"\|\s*(sudo\s+)?(ba|z|da|k|fi)?sh\b"#, #"\bosascript\s+-"#,
+        #"(^|[\s;&|(`"',\[])(ba|z|da|k|fi)?sh["',\s]+-[a-z]*c\b"#, #"\|\s*(sudo\s+)?(ba|z|da|k|fi)?sh\b(?![ \t]*\|)"#, #"\bosascript\s+-"#,
     ])
     /// 파일이나 폴더를 지우는 꼴. 홑 removeItem 은 목록과 저장소의 자기 기능이라 파일 관리자 꼴만 본다.
     private static let fileDelete = rxs([
         #"\bos\s*\.\s*(remove|unlink|rmdir|removedirs)\s*\("#,
         #"\bshutil\s*\.\s*rmtree\b|\bfrom\s+shutil\s+import\s[^\n]*\brmtree\b|\bfrom\s+os\s+import\s[^\n]*\b(remove|unlink|rmdir|removedirs)\b"#,
-        #"\.\s*(unlink|rmtree|rmdir|unlinkSync|rmSync|rmdirSync)\s*\("#,
+        // 인자 없는 unlink 와 rmdir 은 경로 객체의 것이다. 인자가 있는 것은 프로그램 자기 객체의 떼기일 수 있어 보지 않는다.
+        #"\.\s*(rmtree|unlinkSync|rmSync|rmdirSync)\s*\(|\.\s*(unlink|rmdir)\s*\(\s*(\)|missing_ok)"#,
         #"\bfs\s*\.\s*(promises\s*\.\s*)?(rm|rmdir|unlink)\s*\("#,
         #"(?<![\w.:>$@])(unlink|rmdir|rmSync|rmdirSync|unlinkSync)\("#,
         #"\b(File|Dir|Pathname)\s*\.\s*(delete|unlink|rmdir)\b|\bFileUtils\s*\.\s*(rm|remove)\w*"#,
         #"\b(File|Folder)\s*\([^)\n]*\)\s*\.\s*remove\s*\("#,
         #"FileManager[^\n]{0,80}\.\s*(removeItem|trashItem)\s*\(|\b(removeItem|trashItem)\s*\(\s*(at|atPath)\s*:"#,
-        #"(?i:\bdelete\s+\(?(every\s+)?(POSIX\s+)?(file|folder|item|alias|disk item)s?\s*[("])"#,
-        #"(?i:\btell\s+app(lication)?\b[\s\S]*\b(delete\s+\(?(every\s+|the\s+)?(POSIX\s+)?(file|folder|item|alias|disk item)s?\b|empty\s+(the\s+)?trash\b))"#,
+        #"(?i:\bdelete\s+(POSIX\s+)?(file|folder|alias|disk item)s?\s*")"#,
+        #"(?i:\btell\s+app(lication)?\b[\s\S]*\b(delete\s+\(?(every\s+|the\s+)?(POSIX\s+)?(file|folder|item|alias|disk item)s?\s*("|\(|of\b|whose\b|\d|$)|empty\s+(the\s+)?trash\b))"#,
     ])
-    /// 명령 자리: 줄 머리, 또는 명령을 잇는 글자 뒤.
-    private static let spot = #"(^|[;&|`]|\$\()[ \t]*"#
+    /// 명령 자리: 줄 머리, 명령을 잇는 글자 뒤, 명령을 받는 셸 말 뒤. 명령 앞에 경로가 붙어도 같다.
+    private static let lead = #"|\$\(|\b(then|do|else|env|command|exec|nohup)[ \t])[ \t]*(/[\w./-]*/)?"#
+    private static let spot = #"(^|[;&|(`]"# + lead
     /// 셸 명령 자체: 명령 자리의 지우는 명령 뒤에 옵션이나 경로 꼴 낱말이 오거나, 줄 전체가 그 명령과 낱말 하나일 때.
     private static let shellLine = rxs([
-        spot + #"(rm|rmdir|unlink|srm|trash)[ \t]+(-[a-z]|[\x21-\x7e]*[/~*$]|[\x21-\x7e]*\.[a-z0-9/*])"#,
+        spot + #"(rm|rmdir|unlink|srm|trash)[ \t]+(-[a-z]|["']|\S*[/~*$]|\S*\.[a-z0-9/*])"#,
         #"^[ \t]*(rm|rmdir|unlink|srm)[ \t]+[\x21-\x7e]+[ \t]*$"#,
         #"\bfind\s[^\n]*\s-(delete\b|exec\s+(rm|unlink|srm)\b)|\bxargs\s+(-\S+\s+)*(rm|unlink|srm)\b"#,
     ], loose: true)
     /// 감춘 것을 풀어 돌리는 꼴. 둘이 한 글에 함께 있을 때만 본다.
-    private static let unpacks = rxs([#"(?<![\w.])(eval|exec|loadstring|load|Function)\s*\("#])
-    private static let unveils = rxs([#"base64|b64decode|fromCharCode|\batob\s*\(|\bdecode\s*\(|\bchr\s*\(|unhexlify"#])
+    private static let unpacks = rxs([#"(?<![\w.])(eval|exec|loadstring|Function)\s*\("#])
+    private static let unveils = rxs([#"base64|b64decode|fromCharCode|\batob\s*\(|\bchr\s*\(|unhexlify"#])
 
     // 승인으로도 풀리지 않는 명령의, 글 속에서 쓰는 판. 위의 command 는 빈칸으로만 갈린 줄을 보아 따옴표나 목록에 든 것을 놓친다.
     /// 인자 사이: 빈칸, 또는 목록 꼴의 따옴표와 쉼표.
     private static let gap = #"["',\s]+"#
-    private static let roots = #"(/|~/?|\$HOME|/\*|~/\*|/(System|Library|Users|Applications|usr|bin|sbin|etc|var|private)/?)"#
+    private static let roots = #"(/|~/?|\$HOME/?|\$\{HOME\}/?|/\*|~/\*|/(System|Library|Users|Applications|usr|bin|sbin|etc|var|private)/?)"#
     /// 한 낱말짜리 명령은 주석이나 문장 속 낱말과 섞이지 않게, 명령 자리(따옴표 바로 뒤도 든다)에 인자와 함께 있을 때만 본다.
+    private static let quoted = #"(^|\\?["'`]|[;&|]"# + lead
     private static let hardWord = rxs([
-        #"(^|["'`;&|]|\$\()[ \t]*(sudo|doas)([ \t]+[\x21-\x7e]|["'][ \t]*,)"#,
-        #"(^|["'`;&|]|\$\()[ \t]*su[ \t]+(-|root\b)"#,
-        #"(^|["'`;&|]|\$\()[ \t]*(shutdown|reboot|halt|poweroff)([ \t]+([-+]|now\b|\d)|[ \t]*["'`;&|]|["'][ \t]*,|[ \t]*$)"#,
+        quoted + #"(sudo|doas)([ \t]+[\x21-\x7e]|["'][ \t]*,)"#,
+        quoted + #"su[ \t]+(-|root\b)"#,
+        quoted + #"(shutdown|reboot|halt|poweroff)([ \t]+([-+]|now\b|\d)|["'][ \t]*,[ \t]*["']([-+]|now\b|\d))"#,
+        // 인자 없이 줄 전체가 그 낱말이면 셸 줄이다.
+        #"^[ \t]*(/[\w./-]*/)?(shutdown|reboot|halt|poweroff)[ \t]*$"#,
+    ], loose: true)
+    /// 인자 없는 낱말 하나가 따옴표에 싸인 것은 값일 수 있다. 셸을 부르는 호출의 첫 인자일 때만 명령으로 본다.
+    private static let hardArg = rxs([
+        #"\b(system|popen[23]?|run|call|check_output|check_call|getoutput|exec\w*|spawn\w*|execute|doShellScript|callSystem|shell_exec|passthru|capture[23]e?|script)\s*\(?\s*\[?\s*\\?["'`](/[\w./-]*/)?(shutdown|reboot|halt|poweroff)\\?["'`]"#,
     ], loose: true)
     private static let hardLine = rxs([
         #"\bdiskutil"# + gap + "(erase|reformat|partition|zero|secureErase|randomDisk|apfs" + gap + "(delete|erase)|cs" + gap + "delete)",
@@ -265,7 +276,7 @@ enum Guard {
     ])
     /// 스크립트 말로 맥을 끄는 꼴.
     private static let powerScript = rxs([
-        #"\btell\s+app(lication)?\s+"(System Events|Finder|loginwindow)"\s*(to\s+|\n[\s\S]{0,300}?^\s*)(shut\s*down|restart|log\s*out)\s*$"#,
+        #"\btell\s+app(lication)?\s+\\?"(System Events|Finder|loginwindow)\\?"\s*(to\s+|\n[\s\S]{0,300}?^\s*)(shut\s*down|restart|log\s*out)\s*($|["'\\)])"#,
         #"Application\s*\(\s*["'](System Events|Finder|loginwindow)["']\s*\)[\s\S]{0,300}?\.\s*(shutDown|restart|logOut)\s*\("#,
         #"\baevt(rsdn|rrst|rlgo)\b"#,
     ], loose: true)
@@ -275,7 +286,7 @@ enum Guard {
     /// 홑 명령 줄은 막지 않고 아래 harshLine 으로 내려보내 전문과 함께 승인받는다. 이 테두리를 바꿀 때는 이 함수만 고친다.
     private static func banned(_ t: String) -> String? {
         let calls = hit(shellCall, t)
-        guard hit(powerScript, t) || hit(rootDelete, t) || (calls && (hit(hardWord, t) || hit(hardLine, t) || hit(asAdmin, t))) else { return nil }
+        guard hit(powerScript, t) || hit(rootDelete, t) || (calls && (hit(hardWord, t) || hit(hardArg, t) || hit(hardLine, t) || hit(asAdmin, t))) else { return nil }
         return "시스템을 끄거나 지우거나 관리자 권한을 얻는 스크립트"
     }
     /// 셸을 부르는 꼴 없이 그런 명령이 든 글. 승인 글이 무엇이 위험한지 말한다.
