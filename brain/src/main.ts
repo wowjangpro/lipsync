@@ -306,6 +306,8 @@ async function read(current: Query) {
         brake.turnEnded()
         // 이 차례에 묶인 활동(판정, 상담, 인수인계 등)은 끝 신호가 늦더라도 여기서 지운다.
         activity.turnClosed()
+        // 차례에 걸린 시간의 사실을 기록에 남긴다. 전체에서 모델을 부른 시간을 빼면 배선과 CLI 가 쓴 시간이다.
+        if (typeof m.duration_ms === 'number') console.error(`차례 시간: 전체 ${m.duration_ms}ms, API ${m.duration_api_ms}ms`)
         // 단추로 끊긴 차례였는지는 여기서 꺼내 곧바로 내린다. 아래에서 답을 내보내기 전에 일찍 빠지는 갈래(인수인계, 멈춤 대기)가 있어, 답 곁에서 내리면 표시가 남아 다음 진짜 답이 버려진다.
         // 감독이 남긴 바로잡은 답과 확인 못함도 같은 까닭으로 여기서 꺼낸다. 남으면 다음 차례가 판정 없이 끝날 때 그 답에 묻어 나간다.
         const cut = cutByButton

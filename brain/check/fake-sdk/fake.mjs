@@ -12,6 +12,11 @@
 //   ⟦web {"query":"글","ms":N,"post":false}⟧ 는 도구가 아니라 웹 검색의 앞 훅(PreToolUse)을 부르고 N 밀리초 뒤 뒤 훅(PostToolUse)을 부른다. post 가 false 면 뒤 훅 없이 끝난다(도구가 실패해 뒤 훅이 안 오는 것을 흉내 냄).
 //   그 밖에는 짧은 물음으로 답하고 차례를 마친다(물음으로 끝내야 남은 할 일 알림이 쌓여 할 일이 저절로 멈추지 않는다).
 //   인수인계 부탁을 받으면 신호가 올 때까지 기다렸다가 글을 쓰고 마친다.
+//   옵션에 부분 메시지(includePartialMessages)가 켜져 있으면 도구를 부르기 앞뒤로 진짜 SDK 와 같은 꼴의 흐름 사건(stream_event)을 낸다:
+//   그 도구 호출 덩이의 content_block_start(tool_use, 이름은 mcp__서버__도구, 덩이 번호)와 같은 번호의 content_block_stop. 꺼져 있으면 내지 않는다.
+//   이번 말에 ⟦기록느림⟧ 이 있으면 둘 사이를 0.3초 쉰다. ⟦기록오류 도구⟧ 는 시작 사건만 내고 결과 없이 오류로 끝난다. ⟦기록대기 도구⟧ 는 시작 사건만 내고 신호를 기다렸다가 0.3초 뒤 끝 사건 없이 마친다.
+//   감독은 판정에서 사용자의 말에 ⟦판정기록⟧ 이 있으면 답하기 전에 노트 도구(learn)를 부른다(사건도 같은 규칙).
+//   역할마다 대화를 열 때 부분 메시지가 켜져 있는지도 적는다(partial).
 // 듣는 담당: 들린 말 칸에 ⟦들음⟧ 이면 (들음), ⟦무시⟧ 면 (무시), ⟦늦게⟧ 면 0.4초 뒤 (모름), 그 밖에는 곧바로 (모름).
 // 감독: 늘 "예". 다만 판정([판정])에서 사용자의 말에 ⟦바로잡음⟧ 이 있으면 바로잡은 답을 붙여 통과시키고, ⟦판정없음⟧ 이면 빈 판정(받지 못함)을 낸다. ⟦판정느림⟧ 이면 0.6초 뒤에 낸다.
 //   뜻풀이([뜻풀이])에서 가장 최근에 들어온 말에 ⟦뜻아니오⟧ 면 아니오와 까닭, ⟦뜻없음⟧ 이면 빈 답, ⟦뜻목표⟧ 면 물음에 "이 일의 목표가 이루어졌는가" 가 있을 때만 예(없으면 아니오)를 낸다.
@@ -50,7 +55,8 @@ const init = { type: 'system', subtype: 'init', tools: ['mcp__mac__act'] }
 
 export function fakeQuery({ prompt, options }) {
   const role = roleOf(options?.systemPrompt)
-  put({ role, open: true })
+  const partial = options?.includePartialMessages === true
+  put({ role, open: true, partial })
   let release = null
   let signalled = false
   let webs = 0
@@ -64,6 +70,17 @@ export function fakeQuery({ prompt, options }) {
     const handler = options?.mcpServers?.[server]?.handlers?.get(name)
     const back = handler ? await handler(JSON.parse(json), {}) : { content: [{ type: 'text', text: `도구 ${name} 없음` }] }
     put({ role, tool: name, text: textOf(back?.content) })
+  }
+  let blocks = 0
+  /** 도구 호출 덩이가 써지는 흐름 사건. 부분 메시지가 켜져 있을 때만 낸다. slow 면 시작과 끝 사이를 쉰다. half 면 시작만 낸다. */
+  async function* writing(name, server = 'mac', slow = false, half = false) {
+    if (!partial) return
+    const index = ++blocks
+    const event = (e) => ({ type: 'stream_event', event: e, parent_tool_use_id: null })
+    yield event({ type: 'content_block_start', index, content_block: { type: 'tool_use', id: `tool-${index}`, name: `mcp__${server}__${name}`, input: {} } })
+    if (half) return
+    if (slow) await sleep(300)
+    yield event({ type: 'content_block_stop', index })
   }
   /** 웹 검색의 앞뒤 훅을 부른다. */
   async function web({ query = '시험으로 꾸민 검색', ms = 0, post = true }) {
@@ -99,6 +116,10 @@ export function fakeQuery({ prompt, options }) {
         }
         if (/^\[판정\]$/m.test(text)) {
           if (text.includes('⟦판정느림⟧')) await sleep(600)
+          if (text.includes('⟦판정기록⟧')) {
+            yield* writing('learn', 'eyes', true)
+            await call('learn', JSON.stringify({ add: [{ kind: '방법', text: '시험으로 꾸민 감독의 노트 한 줄' }], remove: [] }), 'eyes')
+          }
           yield answer(text.includes('⟦판정없음⟧') ? '' : text.includes('⟦바로잡음⟧') ? '예\n답: 시험으로 바로잡은 답' : '예\n시험으로 꾸민 답')
         } else yield answer('예\n시험으로 꾸민 답')
         yield result
@@ -110,6 +131,7 @@ export function fakeQuery({ prompt, options }) {
         const plan = [...latest.matchAll(/⟦계획(느림)? (\{[\s\S]*?\})⟧/g)].at(-1)
         if (!/^\[계획\]$/m.test(text) || !plan) continue
         if (plan[1]) await sleep(2000)
+        yield* writing('plan', 'desk')
         await call('plan', JSON.stringify({ done: [], now: [], later: [], ...JSON.parse(plan[2]) }), 'desk')
         yield answer('')
         yield result
@@ -144,7 +166,17 @@ export function fakeQuery({ prompt, options }) {
         await hold()
         throw new Error('시험으로 꾸민 CLI 오류')
       }
-      let d = said.match(/⟦대기(?: (\w+) ([\s\S]*?))?⟧/)
+      const slow = said.includes('⟦기록느림⟧')
+      let d = said.match(/⟦기록(오류|대기) (\w+)⟧/)
+      if (d) {
+        yield* writing(d[2], 'mac', false, true)
+        if (d[1] === '오류') throw new Error('시험으로 꾸민 쓰는 도중의 CLI 오류')
+        await hold()
+        await sleep(300)
+        yield result
+        continue
+      }
+      d = said.match(/⟦대기(?: (\w+) ([\s\S]*?))?⟧/)
       if (d) {
         await hold()
         if (d[1]) { await sleep(300); await call(d[1], d[2]) }
@@ -153,6 +185,7 @@ export function fakeQuery({ prompt, options }) {
       }
       d = said.match(/⟦판정(대기|오류)? (\w+) ([\s\S]*?)⟧/)
       if (d) {
+        yield* writing(d[2])
         await call(d[2], d[3])
         const last = '시험으로 꾸민 판정 받은 차례의 글'
         yield answer(last)
@@ -190,7 +223,10 @@ export function fakeQuery({ prompt, options }) {
       for (const [, name, json] of said.matchAll(/⟦(\w+) ([\s\S]*?)⟧/g)) {
         if (name === 'sleep') await sleep(JSON.parse(json).ms)
         else if (name === 'web') await web(JSON.parse(json))
-        else await call(name, json)
+        else {
+          yield* writing(name, 'mac', slow)
+          await call(name, json)
+        }
       }
       // 물음으로 끝내 두뇌가 남은 할 일을 이어 시키지 않게 한다(앱 차례가 쌓여 할 일이 저절로 멈추지 않도록).
       yield answer('알겠어요. 더 할 것이 있을까요?')

@@ -39,7 +39,7 @@ const PRESS = '{"rules":[{"region":{"x":0,"y":0,"width":10,"height":10},"key":"s
 const LOOK = '{"rules":[{"region":{"x":0,"y":0,"width":10,"height":10}}]}'
 const RETURNED = '아직 돌리지 않았다'
 const screen = { text: '이 모니터의 앞쪽 앱: 메모 / 창: 새로운 메모\n[1] 글 칸 (400,300) 빈 메모' }
-interface Tap { role: string; text?: string; tool?: string; open?: boolean; init?: boolean; interrupt?: boolean; judged?: boolean; late?: boolean }
+interface Tap { role: string; text?: string; tool?: string; open?: boolean; partial?: boolean; init?: boolean; interrupt?: boolean; judged?: boolean; late?: boolean }
 interface Out { t: string; [k: string]: unknown }
 
 /** 꾸민 SDK 로 두뇌 하나를 띄운다. 판마다 새로 띄워 앞 판의 할 일이 남지 않게 한다. home 을 주면 그 폴더(일정 파일 포함)를 그대로 쓴다. */
@@ -1300,6 +1300,96 @@ await part('활동 장부(두뇌를 띄우지 않음): 겹침 차례와 빠진 �
 
   got = after(() => { a.searchBegan('advisor', '사'); a.searchBegan('planner', '아'); a.searchBegan('assistant', '자') })
   check('장부: 주인 활동이 없는 감독·계획 담당의 search, 차례가 닫힌 뒤의 비서 search 는 시작하지 않음', same(got, []), got)
+  a.sendWith(null)
+})
+
+// ---- 쓰는 동안의 기록 중(record) ----
+// 노트·사용법을 적는 도구 호출이 써지는 동안(부분 메시지의 덩이 시작부터 끝까지) record 가 나가는지 본다.
+
+const NOTE = '⟦learn {"app":"메모","add":[{"kind":"방법","text":"시험으로 꾸민 노트 한 줄"}],"remove":[]}⟧'
+
+await part('기록: 비서가 노트를 쓰는 동안 record 가 나갔다 빠짐', async () => {
+  const b = await brain('기록비서')
+  await b.say(`적어 줘 ${NOTE} ⟦기록느림⟧`)
+  const out = b.out()
+  const record = out.findIndex((m) => m.t === 'doing' && m.what === 'record')
+  const wrote = out.findIndex((m) => m.t === 'step' && String(m.text).startsWith('배운 것을 적었어요'))
+  check('비서의 노트 쓰기: think → record → think, 차례가 끝나면 빈 것', seq(b) === JSON.stringify(['think', 'record', 'think', '']), seq(b))
+  check('record 에 누구(assistant)가 실리고, 적은 뒤의 글(배운 것을 적었어요)은 record 가 빠진 뒤에 그대로 나감', record >= 0 && out[record]!.who === 'assistant' && wrote > record && b.doingBefore(wrote) === 'think', `record ${record}, 적음 ${wrote}, 그 앞 ${b.doingBefore(wrote)}`)
+  const from = b.doings().length
+  await b.say(`일 해 줘 ⟦act ${ACT}⟧ ⟦기록느림⟧ ${PLANNED}`)
+  await b.sleep(300)
+  check('기록 도구가 아닌 act 와 계획 담당의 plan 을 쓰는 동안에는 record 가 나가지 않음', !b.doings().slice(from).includes('record') && b.calls('act') === 1 && b.out().some((m) => m.t === 'step' && String(m.text).startsWith('계획:')), JSON.stringify(b.doings().slice(from)))
+})
+
+await part('기록: 감독이 판정 중 노트를 쓰는 동안 record 가 나갔다 review 로 돌아옴', async () => {
+  const b = await brain('기록감독')
+  await b.say(`일 해 줘 ⟦판정 act ${ACT}⟧ ⟦판정기록⟧ ${PLANNED}`)
+  await b.until('활동이 비워짐', () => b.doing() === '', 3000)
+  const record = b.out().find((m) => m.t === 'doing' && m.what === 'record')
+  check('감독의 노트 쓰기: review → record → review → 생각 → 빈 것', seq(b) === JSON.stringify(['think', '', 'think', 'review', 'record', 'review', 'think', '']) && record?.who === 'advisor', seq(b))
+})
+
+await part('기록: 쓰기 시작 뒤 끝 사건 없이 오류로 끝남', async () => {
+  const b = await brain('기록오류')
+  await b.say('적어 줘 ⟦기록오류 learn⟧')
+  await b.sleep(300)
+  check('끝 사건이 없어도 record 가 남지 않음(마지막이 빈 것)', b.doings().includes('record') && b.doing() === '', seq(b))
+})
+
+await part('기록: 쓰는 도중 정지', async () => {
+  const b = await brain('기록정지')
+  await b.say('적어 줘 ⟦기록대기 learn⟧', { hold: true })
+  await b.until('기록 활동이 나감', () => b.doing() === 'record')
+  await b.interrupt()
+  await b.sleep(200)
+  check('끊긴 차례가 끝나면 record 가 남지 않음(마지막이 빈 것)', b.doing() === '', seq(b))
+})
+
+await part('기록: 부분 메시지는 비서·감독·계획 담당의 이어 쓰는 대화에만 켬', async () => {
+  const b = await brain('기록켬')
+  await b.say(`일 해 줘 ⟦판정 act ${ACT}⟧ ${PLANNED}`)
+  await b.say('좋아', { spoken: true })
+  b.write({ t: 'judge', text: '응 해', what: '시험으로 꾸민 동작', qid: 1, uid: 99 })
+  await b.until('승인 판단이 돌아옴', () => b.out().some((m) => m.t === 'judged'))
+  const opened = (role: string) => b.taps().filter((t) => t.role === role && t.open)
+  const on = (role: string) => opened(role).filter((t) => t.partial === true).length
+  check('비서와 계획 담당의 대화는 켜짐', opened('assistant').length >= 1 && on('assistant') === opened('assistant').length && opened('planner').length >= 1 && on('planner') === opened('planner').length, `비서 ${on('assistant')}/${opened('assistant').length}, 계획 담당 ${on('planner')}/${opened('planner').length}`)
+  check('감독의 이어 쓰는 대화는 켜지고 한 번 묻는 승인 판단 대화는 꺼짐', opened('advisor').length >= 2 && on('advisor') === 1 && opened('advisor')[0]!.partial === true, JSON.stringify(opened('advisor')))
+  check('듣는 담당의 대화는 꺼짐', opened('listener').length >= 1 && on('listener') === 0, JSON.stringify(opened('listener')))
+})
+
+await part('활동 장부(두뇌를 띄우지 않음): record', async () => {
+  const path = '../src/activity.ts'
+  const a = await import(path)
+  const lines: { what: string; who?: string }[] = []
+  a.sendWith((m: { t: string; what: string; who?: string }) => { if (m.t === 'doing') lines.push(m) })
+  const after = (run: () => void) => {
+    const from = lines.length
+    run()
+    return JSON.stringify(lines.slice(from).map((l) => l.what))
+  }
+  const same = (got: string, want: string[]) => got === JSON.stringify(want)
+  const start = (name: string, index: number) => ({ type: 'content_block_start', index, content_block: { type: 'tool_use', name } })
+  const stop = (index: number) => ({ type: 'content_block_stop', index })
+
+  let got = after(() => { a.turnOpened(); a.streamed('assistant', start('mcp__mac__learn', 1)); a.streamed('assistant', stop(1)); a.streamed('assistant', stop(1)) })
+  check('장부: 기록 도구의 덩이 시작에 record, 같은 번호의 끝에 빠지고 늦은 끝은 줄 없음', same(got, ['think', 'record', 'think']), got)
+  got = after(() => { a.streamed('assistant', start('mcp__mac__save_guide', 2)); a.streamed('assistant', stop(3)); a.streamed('assistant', { type: 'message_start' }) })
+  check('장부: 사용법 저장도 record, 다른 번호의 끝에는 안 빠지고 다음 message_start 에서 닫힘', same(got, ['record', 'think']), got)
+  got = after(() => { a.streamed('assistant', start('mcp__mac__act', 1)); a.streamed('assistant', start('mcp__desk__plan', 2)); a.streamed('assistant', { type: 'content_block_start', index: 3, content_block: { type: 'text' } }) })
+  check('장부: 기록 도구가 아닌 도구와 글 덩이에는 record 가 안 나감', same(got, []), got)
+  got = after(() => { a.streamed('assistant', start('mcp__mac__learn', 1)); a.opOut(); a.opBack() })
+  check('장부: 끝 없이 남은 비서의 record 는 다음 조작이 나갈 때 닫힘', same(got, ['record', '', 'think']), got)
+  got = after(() => { a.streamed('assistant', start('mcp__mac__learn', 1)); a.turnClosed(); a.streamed('assistant', stop(1)); a.streamed('assistant', start('mcp__mac__learn', 2)) })
+  check('장부: 비서의 record 는 차례가 닫히면 지워지고, 닫힌 뒤의 시작 사건으로는 열지 않음', same(got, ['record', '']), got)
+
+  let review = 0
+  got = after(() => { a.streamed('advisor', start('mcp__eyes__learn', 1)); a.turnOpened(); review = a.begin('advisor', 'review'); a.streamed('advisor', start('mcp__eyes__learn', 1)); a.end(review) })
+  check('장부: 감독의 record 는 감독 활동이 도는 동안에만 열리고, 끝 없이 남아도 그 활동이 끝나면 함께 지워짐', same(got, ['think', 'review', 'record', 'think']) && lines.at(-2)?.who === 'advisor', got)
+  let plan = 0
+  got = after(() => { a.turnClosed(); plan = a.begin('planner', 'plan'); a.streamed('planner', start('mcp__desk__learn', 1)); a.streamed('planner', stop(1)); a.turnOpened(); a.streamed('planner', start('mcp__desk__learn', 2)); a.turnClosed(); a.end(plan) })
+  check('장부: 계획 담당의 record 는 뒤에서 도는 것이라 차례가 닫혀 있을 때만 맨 앞', same(got, ['', 'plan', 'record', 'plan', 'think', 'record', '']) && lines.at(-2)?.who === 'planner', got)
   a.sendWith(null)
 })
 
