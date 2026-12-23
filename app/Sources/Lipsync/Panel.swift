@@ -17,6 +17,39 @@ final class PanelModel: ObservableObject {
     /// 사용자가 직접 마우스나 키보드를 쓰고 있어 비서가 손을 떼고 기다리는 중이다.
     @Published private(set) var waiting = false
     nonisolated static let yielding = "직접 쓰시는 동안 기다리는 중"
+    /// 조작이 나가지 않는 동안 두뇌가 하고 있다고 알려 온 일의 종류. 빈 글이면 없다.
+    @Published var doing = "" { didSet { settleActivity() } }
+    /// 알약의 하는 일 뒤에 곁들이는 활동 낱말. 받은 종류(doing)가 문턱만큼 이어졌을 때에야 채운다.
+    @Published private(set) var activity = ""
+    /// 두뇌가 알리는 종류를 화면 낱말로 옮기는 표. 낱말은 여기 한 곳에만 둔다. 표에 없는 종류는 아무것도 보이지 않는다(짐작해 지어내지 않는다).
+    nonisolated static let activityWords = [
+        "review": "검토 중", "permit": "검토 중",
+        "think": "생각 중", "consult": "생각 중", "aim": "생각 중",
+        "search": "조사 중",
+        "plan": "계획 중",
+        "wrap": "정리 중", "handoff": "정리 중",
+    ]
+    /// 활동이 이만큼 이어져야 보인다. 조작 사이의 아주 짧은 틈에 깜박이지 않게 한다. 그림 점검에서는 0 으로 둔다.
+    var activityDelay = Duration.milliseconds(500)
+    private var activityTimer: Task<Void, Never>?
+    /// 없다가 생긴 활동은 문턱을 기다려 보이고, 이미 보이는 중에 바뀌면 곧바로 바꾸고, 비면 곧바로 뺀다.
+    private func settleActivity() {
+        let word = Self.activityWords[doing] ?? ""
+        if word.isEmpty || !activity.isEmpty || activityDelay == .zero {
+            activityTimer?.cancel()
+            activityTimer = nil
+            if activity != word { activity = word }
+            return
+        }
+        // 이미 기다리는 중이면 처음 생긴 때부터 센다. 다 기다렸을 때의 종류를 보인다.
+        guard activityTimer == nil else { return }
+        activityTimer = Task { [weak self, activityDelay] in
+            try? await Task.sleep(for: activityDelay)
+            guard !Task.isCancelled, let self else { return }
+            self.activityTimer = nil
+            self.activity = Self.activityWords[self.doing] ?? ""
+        }
+    }
     @Published var speaks = false
     /// 여러 일이 겹쳤거나 지켜보는 일이 있을 때의 목록.
     @Published var todos: [(what: String, state: String, note: String)] = []
@@ -98,16 +131,24 @@ struct PanelView: View {
     }
     private var keeping: Bool { model.todos.contains { $0.state == "keep" } }
     private var paused: Bool { model.todos.contains { $0.state == "paused" } }
+    /// 하는 일 글 뒤에 지금 활동을 곁들인다. 알약은 머리부터 잘리므로 꼬리의 낱말은 늘 보인다.
+    private func withActivity(_ what: String) -> String { model.activity.isEmpty ? what : "\(what) · \(model.activity)" }
+    /// 입술 그림을 읽어 주는 글. 일하는 중에 알약에 활동이 곁들여 보일 때에는 그 낱말을 붙인다.
+    private var spoken: String {
+        model.mode == .working && !model.waiting && took == nil && passing == nil && !model.activity.isEmpty ? "\(status), \(model.activity)" : status
+    }
     /// 알약에 적을 한 줄. 꺼져 있으면 알약을 감춘다.
     private var line: String? {
         switch model.mode {
         case .off: paused ? "멈춰 둔 일이 있어요" : nil
         // 듣기만 하고 있을 때는 알약을 감춘다. 입술의 색으로 켜져 있음을 안다.
-        case .listening: live ?? (model.waiting ? model.step : nil) ?? model.todos.first { $0.state == "keep" }?.what ?? (paused ? "멈춰 둔 일이 있어요" : nil)
+        // 계속하는 일의 차례 사이에 뒤에서 도는 활동은 그 일 글 뒤에 곁들인다. 계속하는 일이 없으면(일이 다 끝난 뒤) 보이지 않는다.
+        case .listening: live ?? (model.waiting ? model.step : nil) ?? (model.todos.first { $0.state == "keep" }?.what).map(withActivity) ?? (paused ? "멈춰 둔 일이 있어요" : nil)
         case .speaking: status
         // 기다리는 중이라는 것은 잠깐 보였다 사라지지 않고 기다리는 내내 보인다.
         // 일하는 중에는 하는 일을 계속 보여 준다. 들리는 말은 색으로만 알리고, 받아들인 말만 잠깐 적는다.
-        case .working: (model.waiting ? model.step : nil) ?? took ?? passing ?? model.todos.first { $0.state == "now" }?.what ?? (model.task.isEmpty ? status : model.task)
+        // 방금 단계도 받아들인 말도 없이 하는 일만 떠 있는 구간(조작이 멈춘 구간)에는 두뇌가 알려 온 활동을 곁들인다.
+        case .working: (model.waiting ? model.step : nil) ?? took ?? passing ?? withActivity(model.todos.first { $0.state == "now" }?.what ?? (model.task.isEmpty ? status : model.task))
         }
     }
     /// 알약의 색조. 글을 읽지 않고도 누구의 말인지, 비서가 멈춰 있는지 알 수 있게 한다.
@@ -127,7 +168,7 @@ struct PanelView: View {
                 .onTapGesture { model.onToggle() }
                 .accessibilityElement()
                 .accessibilityAddTraits(.isButton)
-                .accessibilityLabel(status)
+                .accessibilityLabel(spoken)
                 .accessibilityAction { model.onToggle() }
                 // 겹치는 곳에서는 입술이 알약 위에 온다.
                 .zIndex(1)

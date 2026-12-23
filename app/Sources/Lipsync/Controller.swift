@@ -475,6 +475,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         proceeding?.cancel()
         if busy { stopping = true }
         model.step = "멈췄어요"
+        model.doing = ""
     }
 
     /// 점검 기록용: 말이 끝난 뒤 지난 시간.
@@ -607,6 +608,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func handle(_ e: Brain.Event) {
         switch e {
         case .ready:
+            // 새로 연결된 두뇌에는 도는 활동이 없다. 앞 두뇌가 남긴 것을 지운다.
+            model.doing = ""
             guard let probe else { return }
             probe.log("두뇌 준비됨")
             if let audio = probe.audio { play(audio, probe) } else { utterance(probe.text) }
@@ -734,6 +737,14 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             model.step = text
             probe?.log("  \(text)")
+        case .doing(let what, let who):
+            // 정지한 뒤에 온 활동도 알약에 다시 띄우지 않는다. 끝(빈 것)은 언제나 받는다. 사용자가 다시 시키면 두뇌가 다시 알린다.
+            if stoppedByUser, !what.isEmpty {
+                probe?.log("  (정지 뒤라 띄우지 않음) 활동: \(what)")
+                break
+            }
+            model.doing = what
+            probe?.log(what.isEmpty ? "  활동 없음" : "  활동: \(what) (\(who))")
         case .call(let id, let name, let args): perform(id, name, args)
         case .error(let message, let auth):
             lastError = message
@@ -743,6 +754,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             stopping = false
             permit?.resume(returning: false)
             permit = nil
+            model.doing = ""
             setBusy(false)
             show("두뇌가 멈췄습니다. 메뉴의 '다시 연결'을 눌러 주세요.")
             probe?.finish("두뇌가 종료됨", failed: true)
@@ -892,6 +904,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         proceeding?.cancel()
         Task { await op.stopReflex("사용자가 멈춤") }
         stoppedByUser = true
+        model.doing = ""
         if busy { stopping = true }
         // 일하는 중이 아니어도 알린다. 두뇌가 멈춘 것을 알아야 남은 일을 이어서 시키지 않는다.
         brain.interrupt(base: voice.taskBase())
