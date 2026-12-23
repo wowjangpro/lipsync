@@ -738,6 +738,108 @@ await part('계속하는 일이 도는 중 번호 없는 새 항목을 끝냄으
 check('todo 의 id 설명에 계속하는 일을 끝낼 때는 그 번호를 준다는 문장(tools.ts)', readFileSync(join(BRAIN, 'src', 'tools.ts'), 'utf8').includes('계속하는 일을 끝낼 때는 그 번호를 준다'))
 check('지침에 목표를 이루면 그 일 번호로 done 을 적어 끝낸다는 한 줄(prompt.ts)', readFileSync(join(BRAIN, 'src', 'prompt.ts'), 'utf8').includes('사용자가 정한 목표(끝나는 조건)를 이루었으면 [할 일 목록]의 그 일 번호로 todo 에 done 을 적어 끝내고, 이룬 것을 짧게 알린다.'))
 
+// ---- todo 로 멈춘 계속하는 일을 다시 열 때(항목 3 설계 3.4f) ----
+
+const REOPENED = (b: Brain) => b.errors.filter((l) => l.startsWith('번호로 다시 연 계속하는 일 1:')).length
+const TODO_NOW = '⟦todo {"items":[{"id":1,"state":"now"}]}⟧'
+const OPENED = '계속하는 일 [1] 을 다시 열었다(하는 중으로, 계속하기로는 아직 돌지 않는다).'
+
+await part('todo 로 멈춘 계속하는 일을 하는 중으로 다시 열면 이어받고, 같은 차례의 keep 은 다시 이어받지 않음', async () => {
+  const b = await brain('todo다시엶')
+  await keptWithPlan(b, '시험으로 꾸민 일 하기')
+  await idleStop(b)
+  const before = plans(b)
+  await b.say(`계속해 ${TODO_NOW} ⟦reflex ${PRESS}⟧`)
+  await b.sleep(300)
+  const text = b.toolText('todo')
+  check('이어받음 줄이 찍히고 돌려주는 글에 사실 줄', REOPENED(b) === 1 && b.errors.some((l) => l === '번호로 다시 연 계속하는 일 1: 마지막 계획을 이어받음') && text.includes(`${OPENED} 계획 담당이 그 일의 마지막 계획을 이어받아 다시 살피고 있다.`), text.slice(-300))
+  check('같은 차례의 첫 누르는 규칙이 돌려보내지지 않음(첫 계획 기다림을 내림)', b.calls('reflex') === 1 && !b.toolText('reflex').includes(RETURNED), b.toolText('reflex'))
+  check('계획 담당을 깨움', plans(b) > before, `살피기 ${before} → ${plans(b)}`)
+  check('멈춘 일을 하는 중으로 바꾸는 것에는 끝내기 물음이 서지 않음', asks(b).length === 0, `물음 ${asks(b).length}번`)
+})
+
+await part('todo 로 다시 연 뒤 같은 차례의 keep: 두 번 이어받지 않고, 그 사이 계획 담당에게 그 번호가 계속하는 일로 보임', async () => {
+  const b = await brain('todo뒤keep')
+  await keptWithPlan(b, '시험으로 꾸민 일 하기')
+  await idleStop(b)
+  // todo 로 다시 엶 → 계획 담당이 깨어 "계획할 것 없음" 을 적으려 하고(거절돼야 함) → 쉼 → 같은 차례에 keep {id:1}.
+  await b.say(`계속해 ${TODO_NOW} ⟦sleep {"ms":800}⟧ ⟦keep {"id":1}⟧ ⟦계획 {"quiet":true}⟧`)
+  await b.sleep(300)
+  // todo 로 다시 연 뒤 keep 이 오기 전에 계획 담당이 적으려 한 것(todo 결과 다음의 첫 계획 도구 결과).
+  const taps = b.taps(), opened = taps.findLastIndex((t) => t.role === 'assistant' && t.tool === 'todo'), kept = taps.findLastIndex((t) => t.role === 'assistant' && t.tool === 'keep')
+  const quiet = taps.slice(opened + 1, kept).find((t) => t.role === 'planner' && t.tool === 'plan')?.text ?? '(keep 전에 계획 담당이 적지 않음)'
+  check('그 사이 계획 담당의 "계획할 것 없음" 은 계속하는 일이라 거절됨', quiet.includes('계속하는 일이라 계획을 그만둘 수 없다'), quiet)
+  check('뒤이은 keep 은 다시 이어받지 않음(이어받음 줄 하나)', REOPENED(b) === 1, `이어받음 줄 ${REOPENED(b)}개`)
+  check('keep 의 돌려주는 글에 todo 로 다시 열 때 이미 이어받았다는 사실', b.toolText('keep').includes('todo 로 다시 열 때 이미 이어받았다.'), b.toolText('keep'))
+})
+
+await part('todo 로 다시 연 사이 계획 담당이 낸 계획은 그 번호로 일지 파일에 적힘', async () => {
+  const b = await brain('todo사이계획')
+  await keptWithPlan(b, '시험으로 꾸민 일 하기')
+  await idleStop(b)
+  const before = planned(b)
+  await b.say(`계속해 ${TODO_NOW} ⟦계획 {"done":["시험으로 그 사이 한 것"],"again_sec":600}⟧`)
+  await b.until('그 사이 계획', () => planned(b) > before)
+  const saved = journalOf(b)
+  check('계획이 [1] 번호로 일지 파일에 적힘', saved?.todo === 1 && JSON.stringify(saved?.done).includes('시험으로 그 사이 한 것'), JSON.stringify(saved))
+})
+
+await part('todo 로 다른 목표와 함께 다시 열면 이어받지 않고, 뒤이은 keep 은 다시 부르지 않음', async () => {
+  const b = await brain('todo목표')
+  await keptWithPlan(b, '시험으로 꾸민 일 하기')
+  await idleStop(b)
+  await b.say(`다른 걸로 해 ⟦todo {"items":[{"id":1,"what":"시험으로 꾸민 다른 목표 하기","state":"now"}]}⟧ ⟦keep {"id":1}⟧ ⟦reflex ${PRESS}⟧`)
+  check('이어받지 않음(이어받음 줄 없음)과 사실 줄의 첫 계획 없음', REOPENED(b) === 0 && b.toolText('todo').includes(`${OPENED} 첫 계획이 아직 없고 계획 담당이 살피고 있다.`), b.toolText('todo').slice(-300))
+  check('뒤이은 keep 의 글에 todo 로 다시 열 때 첫 계획이 없었다는 사실', b.toolText('keep').includes('todo 로 다시 열 때 첫 계획이 없었다.'), b.toolText('keep'))
+  check('첫 누르는 규칙은 돌려보내짐', b.calls('reflex') === 0 && b.toolText('reflex').includes(RETURNED), b.toolText('reflex'))
+})
+
+await part('준비 중이던 일지면 todo 로 다시 열어도 이어받지 않음', async () => {
+  const b = await brain('todo준비중')
+  await keptWithPlan(b, '시험으로 꾸민 일 하기', ',"preparing":true')
+  await idleStop(b)
+  await b.say(`계속해 ${TODO_NOW} ⟦reflex ${PRESS}⟧`)
+  check('이어받을 계획 없음 줄과 돌려보냄', b.errors.includes('번호로 다시 연 계속하는 일 1: 이어받을 계획 없음') && b.toolText('reflex').includes(RETURNED), b.toolText('reflex'))
+})
+
+await part('todo 로 다시 열기가 일어나지 않는 때', async () => {
+  // 계속하는 일이 아니었던 멈춘 할 일
+  const a = await brain('todo보통')
+  await a.say('⟦todo {"items":[{"what":"시험으로 꾸민 보통 일","state":"paused"}]}⟧')
+  await a.say(`다시 ${TODO_NOW}`)
+  check('계속하는 일이 아니었던 멈춘 할 일을 하는 중으로: 다시 열기 없음', REOPENED(a) === 0 && !a.errors.some((l) => l.startsWith('번호로 다시 연')) && !a.toolText('todo').includes('을 다시 열었다'), a.toolText('todo'))
+  a.stop()
+  // 차례를 기다림(later)으로
+  const b = await brain('todo나중')
+  await keptWithPlan(b, '시험으로 꾸민 일 하기')
+  await idleStop(b)
+  await b.say('나중에 ⟦todo {"items":[{"id":1,"state":"later"}]}⟧')
+  check('멈춘 계속하는 일을 차례를 기다림으로: 다시 열기 없음', REOPENED(b) === 0 && !b.toolText('todo').includes('을 다시 열었다'), b.toolText('todo'))
+  b.stop()
+  // 다른 계속하는 일이 도는 중
+  const c = await brain('todo다른keep')
+  await keptWithPlan(c, '시험으로 꾸민 일 하기')
+  await idleStop(c)
+  await c.say(`새 일 ${KEEP('시험으로 꾸민 다른 일 하기')}`)
+  await c.say(`앞의 것도 ${TODO_NOW}`)
+  check('다른 계속하는 일이 도는 중이면 다시 열기 없음(도는 일의 일지를 바꾸지 않음)', REOPENED(c) === 0 && !c.toolText('todo').includes('을 다시 열었다'), c.toolText('todo'))
+  c.stop()
+  // 계속하는 중인 일을 하는 중으로: 지금처럼 끝내기 물음이 섬
+  const d = await brain('todo도는일')
+  await d.say(`400점 넘을 때까지 해 줘 ${GOAL}`)
+  await d.say(`이제 그냥 해 ${TODO_NOW}`)
+  check('계속하는 중인 일을 하는 중으로 바꾸면 끝내기 물음이 섬(지금과 같음)', asks(d).length === 1 && REOPENED(d) === 0, `물음 ${asks(d).length}번`)
+})
+
+await part('다음 사용자 말 차례에는 적어 둔 번호가 지워져 keep 이 지금처럼 판정됨', async () => {
+  const b = await brain('todo지움')
+  await keptWithPlan(b, '시험으로 꾸민 일 하기')
+  await idleStop(b)
+  await b.say(`계속해 ${TODO_NOW}`)
+  await b.say('계속 반복해 ⟦keep {"id":1}⟧')
+  check('다음 차례의 keep 은 다시 판정함(이어받음 줄 둘)', REOPENED(b) === 2 && !b.toolText('keep').includes('todo 로 다시 열 때'), `이어받음 줄 ${REOPENED(b)}개, ${b.toolText('keep')}`)
+})
+
 // ---- 정지 전에 시각이 된 일정 ----
 
 const entry = (id: number, at: number) => ({ id, what: `시험으로 꾸민 일정 ${id}`, at, repeat: 'none', level: 'normal', allowed: '', made: at - 60_000 })

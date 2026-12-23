@@ -123,6 +123,12 @@ function since(at: number): string {
   return `${Math.round(sec / 3600)}시간`
 }
 
+/** 다시 여는 계속하는 일의 목표를 고치는지. what 을 주었고 지금 목표와 글자 그대로 다르고 앱이 시킨 차례가 아닐 때(keep 과 todo 가 같이 씀). */
+const goalTurned = (old: string | undefined, what: string | undefined) => !!old && !!what && what !== old && !work.isRepeat()
+/** 멈춘 계속하는 일을 다시 연다. 목표를 고쳤으면 새 계속하는 일 길(첫 계획 기다림이 섬), 아니면 그 일의 마지막 계획을 이어받을 수 있는지 본다. 이어받았으면 true. */
+const reopenKeep = (id: number, turned: boolean) => (turned ? (work.keepStarted(), false) : work.keepReopened(id))
+const tookText = (took: boolean) => (took ? '계획 담당이 그 일의 마지막 계획을 이어받아 다시 살피고 있다.' : '첫 계획이 아직 없고 계획 담당이 살피고 있다.')
+
 function local(work: () => string) {
   try {
     return { content: [{ type: 'text' as const, text: work() }] }
@@ -305,18 +311,20 @@ export const makeMacServer = () => createSdkMcpServer({
           if (order) Object.assign(patch, { orders: [...(target?.orders ?? []), order].slice(-20) })
           if (for_min) Object.assign(patch, { until: Date.now() + for_min * 60_000 })
           // 목표를 바꿀지는 비서가 판단한다(what 을 준 것이 그 판단). 다만 목표는 사용자의 말로만 바뀌므로, 사용자의 말 없이 앱이 시킨 차례에는 바뀌지 않는다. 같음은 글자 그대로만 본다.
-          const turned = !!target && !!what && what !== target.what && !work.isRepeat()
+          const turned = goalTurned(target?.what, what)
           const kept = !!target && !!what && !turned ? (what === target.what ? '지금 목표와 같음' : '앱이 시킨 차례') : ''
           const goal = turned && target ? { what, asked: `${target.asked ?? target.what} ⇒ (목표를 바꾼 말) ${work.lastSaid().split(' / ').pop()?.split('\n')[0]}`.slice(-900) } : {}
           let reopened = ''
           if (reopening) {
+            // 이 차례에 todo 로 이미 하는 중으로 다시 연 일이면 다시 이어받지 않는다. 다시 부르면 일지를 파일의 옛것으로 되돌려 그 사이 계획 담당이 낸 계획을 버린다. 목표를 고치면 새 길로 간다.
+            const opened = target?.state === 'now' && !turned ? work.openedByTodo(id) : undefined
             todos.set(id, { ...patch, ...goal })
             // 같은 일을 번호로 다시 열면 그 일의 마지막 계획을 이어받을 수 있는지 본다. 목표를 고쳤으면 이어받지 않고 새 계속하는 일과 같은 길로 간다(첫 계획 기다림이 섬).
-            const took = turned ? (work.keepStarted(), false) : work.keepReopened(id)
+            const took = opened ? opened.took : reopenKeep(id, turned)
             reopened = [
               `계속하는 일 [${id}] 을 다시 열었다.`,
               turned ? `목표를 "${what}" 로 고쳤다.` : kept && `목표는 고치지 않았다(${kept}).`,
-              took ? '계획 담당이 그 일의 마지막 계획을 이어받아 다시 살피고 있다.' : '첫 계획이 아직 없고 계획 담당이 살피고 있다.',
+              opened ? (took ? 'todo 로 다시 열 때 이미 이어받았다.' : 'todo 로 다시 열 때 첫 계획이 없었다.') : tookText(took),
             ].filter(Boolean).join(' ')
           }
           else if (now) todos.set(now.id, { ...patch, ...goal })
@@ -421,6 +429,8 @@ export const makeMacServer = () => createSdkMcpServer({
         return local(() => {
           // 감독이 두 번 물어도 답하지 못했으면 끝내게 둔다. 사용자가 정말 그만두라고 했는데 계속하는 쪽이 더 위험하다.
           if (ask?.verdict === false) throw new Error(`감독이 보기에 끝낼 때가 아니다: ${ask.why || '(까닭을 받지 못함)'} 계속하는 일은 그대로 남았다.`)
+          // 멈춤·취소였던 계속하는 일을 하는 중으로 다시 여는지 보려고 적기 전의 것을 둔다.
+          const was = new Map(items.flatMap((i) => (i.id !== undefined && todos.byId(i.id) ? [[i.id, { ...todos.byId(i.id)! }] as const] : [])))
           for (const { id, what, state, note } of items) {
             if (id !== undefined) todos.set(id, { state, ...(what && { what }), ...(note !== undefined && { note }) })
             else if (what) todos.add(what, state, { note: note ?? '' })
@@ -429,7 +439,19 @@ export const makeMacServer = () => createSdkMcpServer({
           work.record(`할 일 목록을 고침: ${items.map((i) => `${i.what ?? i.id} ${i.state}`).join(', ')}`)
           // 계속하는 일이 도는 중에 번호 없는 새 항목을 끝냄으로 적었으면, 계속하는 일은 그대로라는 사실을 알린다. 같은 일인지는 비서가 정한다.
           const still = goal && todos.keeping()?.id === goal.id && items.some((i) => i.id === undefined && ['done', 'paused', 'cancelled'].includes(i.state))
-          return [todos.text(undefined, true), still && `계속하는 일 [${goal.id}] '${goal.what}' 은 아직 계속하는 중이다. 그 일을 끝내려면 그 번호로 적는다.`].filter(Boolean).join('\n\n')
+          // 멈춤·취소였던 계속하는 일을 하는 중(now)으로 다시 열면, keep 의 번호 갈래와 같은 길로 그 일의 마지막 계획을 이어받을지 가른다.
+          // 계속하는 일이었음은 wait 로 가른다(wait 는 keep 만 적는다). 도는 다른 계속하는 일이 있으면 계획 담당의 일지는 그 일의 것이라 다시 열지 않는다. later 는 지금 하는 것이 아니라 넣지 않는다.
+          const back = todos.keeping() ? undefined : items.find((i) => {
+            const old = i.id !== undefined ? was.get(i.id) : undefined
+            return !!old && (old.state === 'paused' || old.state === 'cancelled') && old.wait !== undefined && i.state === 'now'
+          })
+          let opened = ''
+          if (back?.id !== undefined) {
+            const took = reopenKeep(back.id, goalTurned(was.get(back.id)!.what, back.what))
+            work.todoReopened(back.id, took)
+            opened = `계속하는 일 [${back.id}] 을 다시 열었다(하는 중으로, 계속하기로는 아직 돌지 않는다). ${tookText(took)}`
+          }
+          return [todos.text(undefined, true), still && `계속하는 일 [${goal.id}] '${goal.what}' 은 아직 계속하는 중이다. 그 일을 끝내려면 그 번호로 적는다.`, opened].filter(Boolean).join('\n\n')
         })
       },
     ),

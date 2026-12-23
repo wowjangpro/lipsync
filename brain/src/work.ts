@@ -55,7 +55,8 @@ function wakePlanner() {
   const fresh = seen
   seen = []
   const more = fresh.length ? `\n\n비서가 화면에서 새로 본 것:\n${fresh.map((s) => `- ${s}`).join('\n')}` : ''
-  planner.pass(`[계획]\n${facts()}${more}`, () => app, () => todos.keeping()?.id).catch((e) => console.error('계획 담당 오류:', e)).then(() => {
+  // 계획 담당의 도구 묶음은 첫 살피기에서 한 번 만들어져 이 함수를 붙들므로, 부를 때마다 지금 값을 읽는다. todo 로 다시 연 일이 있으면 그 번호도 계속하는 일로 보인다.
+  planner.pass(`[계획]\n${facts()}${more}`, () => app, () => todos.keeping()?.id ?? openedNow?.id).catch((e) => console.error('계획 담당 오류:', e)).then(() => {
     passing = false
     if (!planning || planner.isQuiet()) return
     if (again) {
@@ -78,6 +79,12 @@ export function keepReopened(id: number): boolean {
   wakePlanner()
   return took
 }
+/** todo 로 이 차례에 다시 연 계속하는 일의 번호와 그때 이어받았는지. 다음 사용자 말 차례의 begin 에서 지운다. */
+let openedNow: { id: number; took: boolean } | null = null
+/** todo 로 멈춘 계속하는 일을 하는 중으로 다시 열었다. 뒤이은 keep 이 두 번 이어받지 않게 적어 둔다. */
+export const todoReopened = (id: number, took: boolean) => void (openedNow = { id, took })
+/** 이 차례에 todo 로 다시 연 그 번호의 일이면 그때의 결과. */
+export const openedByTodo = (id: number) => (openedNow?.id === id ? openedNow : undefined)
 /** 첫 계획 전에 누르는 규칙을 돌려보낸다. 돌려보냄이 알리는 대로 계획 담당이 지금 살피게 깨우고, 일지 파일의 사실을 돌려준다. 조작 수와 감독이 볼 조작 수는 올리지 않는다. */
 export function returnedFirst(): string {
   planning = true
@@ -119,6 +126,7 @@ export function begin(text: string, front: string, isRepeat: boolean) {
   if (front) app = front
   advisor.setFront(app)
   repeating = isRepeat
+  if (!isRepeat) openedNow = null
   if (!isRepeat && !todos.keeping()) planner.start(app, false)
   // 계속하는 일의 차례는 시작부터, 그 밖의 일은 손을 대기 시작할 때부터 계획 담당이 함께 본다.
   planning = !!todos.keeping()
