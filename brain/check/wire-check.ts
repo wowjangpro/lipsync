@@ -1392,5 +1392,35 @@ await part('활동 장부(두뇌를 띄우지 않음): record', async () => {
   a.sendWith(null)
 })
 
+// ---- 리뷰가 짚은 배선: 장부 판만으로는 부르는 자리를 못 잡는 것 ----
+
+await part('기록: 계획 담당이 차례가 끝난 뒤 노트를 쓰면 계획 담당의 record 로 나감', async () => {
+  const b = await brain('기록계획')
+  await b.say(`일 해 줘 ⟦act ${ACT}⟧ ⟦계획느림 {"now":["시험으로 꾸민 할 것"],"again_sec":600}⟧ ⟦계획기록⟧`)
+  await b.until('계획 담당이 적음', () => b.out().some((m) => m.t === 'step' && String(m.text).startsWith('계획:')), 5000)
+  await b.sleep(200)
+  const record = b.out().find((m) => m.t === 'doing' && m.what === 'record')
+  check('차례가 닫힌 뒤 plan → record(계획 담당) → plan → 빈 것', seq(b) === JSON.stringify(['think', '', 'think', 'plan', 'record', 'plan', '']) && record?.who === 'planner', `${seq(b)} ${JSON.stringify(record)}`)
+})
+
+await part('활동: 기준 정하기는 aim 으로 나감', async () => {
+  const b = await brain('활동기준')
+  await b.say(`400점 넘을 때까지 해 줘 ${GOAL}`)
+  const out = b.out()
+  const aim = out.findIndex((m) => m.t === 'doing' && m.what === 'aim')
+  const look = out.findIndex((m, i) => i > aim && m.t === 'call' && m.name === 'look')
+  const idle = out.findIndex((m) => m.t === 'idle')
+  const after = out.findIndex((m, i) => i > aim && m.t === 'doing' && m.what !== 'aim')
+  check('aim 이 감독의 look 요청보다 먼저 나가 그 요청 때 맨 앞이고, 차례가 끝나기 전에 빠짐', aim >= 0 && out[aim]!.who === 'advisor' && look > aim && b.doingBefore(look) === 'aim' && after > look && after < idle, seq(b))
+})
+
+await part('활동: 말이 둘 쌓이면 둘째 차례에도 think 가 다시 나감', async () => {
+  const b = await brain('활동쌓임')
+  await b.say('첫 말 ⟦sleep {"ms":400}⟧', { hold: true })
+  await b.say('둘째 말 ⟦sleep {"ms":300}⟧', { hold: true })
+  await b.until('두 차례가 끝남', () => b.out().filter((m) => m.t === 'idle').length === 2)
+  check('둘째 말을 받을 때 같은 think 를 한 번 다시 보내고, 첫 차례가 닫힌 뒤 둘째 차례의 시작 알림에서 다시 think', seq(b) === JSON.stringify(['think', 'think', '', 'think', '']), seq(b))
+})
+
 console.log(`점검 ${checked}개 가운데 실패 ${failed}개 (${((Date.now() - began) / 1000).toFixed(1)}초)`)
 process.exit(failed ? 1 : 0)
