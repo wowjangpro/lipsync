@@ -1,3 +1,4 @@
+import * as activity from './activity.ts'
 import * as outgoing from './outgoing.ts'
 import type { HookCallbackMatcher } from '@anthropic-ai/claude-agent-sdk'
 import * as advisor from './advisor.ts'
@@ -52,12 +53,14 @@ function wakePlanner() {
   clearTimeout(planTimer)
   if (passing) return void (again = true)
   passing = true
+  const doing = activity.begin('planner', 'plan')
   const fresh = seen
   seen = []
   const more = fresh.length ? `\n\n비서가 화면에서 새로 본 것:\n${fresh.map((s) => `- ${s}`).join('\n')}` : ''
   // 계획 담당의 도구 묶음은 첫 살피기에서 한 번 만들어져 이 함수를 붙들므로, 부를 때마다 지금 값을 읽는다. todo 로 다시 연 일이 있으면 그 번호도 계속하는 일로 보인다.
   planner.pass(`[계획]\n${facts()}${more}`, () => app, () => todos.keeping()?.id ?? openedNow?.id).catch((e) => console.error('계획 담당 오류:', e)).then(() => {
     passing = false
+    activity.end(doing)
     if (!planning || planner.isQuiet()) return
     if (again) {
       again = false
@@ -189,7 +192,7 @@ export async function consult(question: string, tried: { how: string; short: str
   send({ t: 'step', text: '깊이 생각하는 중' })
   for (const t of tried) record(`해 본 것: ${t.how} ⇒ 모자란 정도: ${t.short}`)
   const stuck = tried.length ? '\n\n비서는 막혀 있다. 위에 적힌 해 본 것과 모자란 정도를 보고 판정한다.' : ''
-  const text = await advisor.ask([...(await advisor.screen()), { type: 'text', text: `[상담]\n${facts()}\n\n비서의 물음: ${question}${stuck}` }], 240)
+  const text = await activity.during('advisor', 'consult', async () => advisor.ask([...(await advisor.screen()), { type: 'text', text: `[상담]\n${facts()}\n\n비서의 물음: ${question}${stuck}` }], 240))
   record(`감독에게 물음: ${question} → ${text ? '답을 받음' : '답이 없음'}`)
   return text ? `${text}\n\n(감독이 화면을 다시 보았다. 요소 번호가 바뀌었을 수 있으니 조작하기 전에 look 으로 다시 본다.)` : '감독이 답하지 못했다. 스스로 판단해서 한다.'
 }
@@ -197,29 +200,31 @@ export async function consult(question: string, tried: { how: string; short: str
 /** 비서가 조작 한도에 닿아 답을 내지 못하고 끊겼다. 감독이 화면과 한 일을 보고 사용자에게 할 말을 정리한다. */
 export async function wrapUp(): Promise<string> {
   send({ t: 'step', text: '어디까지 했는지 정리하는 중' })
-  const text = await advisor.ask([...(await advisor.screen()), { type: 'text', text: `[마무리]\n${facts()}` }], 90)
+  const text = await activity.during('advisor', 'wrap', async () => advisor.ask([...(await advisor.screen()), { type: 'text', text: `[마무리]\n${facts()}` }], 90))
   return (/^답:\s*([\s\S]+)$/m.exec(text)?.[1] ?? text).trim()
 }
 
 /** 계속하는 일을 시작할 때, 이 일을 잘한다는 것이 무엇인지 감독이 정한다. */
 export async function aim(what: string): Promise<string> {
   send({ t: 'step', text: '무엇을 이루면 잘하는 것인지 정하는 중' })
-  const text = await advisor.ask([...(await advisor.screen()), { type: 'text', text: `[기준]\n${facts()}\n\n비서가 시작하려는 계속하는 일: ${what}` }], 240)
+  const text = await activity.during('advisor', 'aim', async () => advisor.ask([...(await advisor.screen()), { type: 'text', text: `[기준]\n${facts()}\n\n비서가 시작하려는 계속하는 일: ${what}` }], 240))
   record(`감독이 기준을 정함: ${text ? text.slice(0, 200) : '답이 없음'}`)
   return text.slice(0, 900)
 }
 
 /** 예, 아니오로 답할 수 있는 뜻풀이를 감독에게 묻는다. 감독이 둘째 줄에 쓴 까닭도 함께 돌려준다. 답을 받지 못하면 verdict 가 undefined. */
-export async function yesNoWhy(question: string): Promise<{ verdict: boolean | undefined; why: string }> {
-  // 답을 받지 못했으면 한 번 더 묻는다.
-  for (let tries = 0; tries < 2; tries++) {
-    const text = await advisor.ask([{ type: 'text', text: `[뜻풀이]\n${facts()}\n\n${question}\n첫 줄에 예 또는 아니오만 쓰고, 다음 줄에 까닭을 한 문장으로 쓴다.` }], 60)
-    const why = text.split('\n').slice(1).join(' ').trim().slice(0, 300)
-    if (/^\s*예/.test(text)) return { verdict: true, why }
-    if (/^\s*아니/.test(text)) return { verdict: false, why }
-    console.error(`감독이 뜻풀이에 답하지 못함(${tries + 1}번째): ${text.slice(0, 80) || '(없음)'}`)
-  }
-  return { verdict: undefined, why: '' }
+export function yesNoWhy(question: string): Promise<{ verdict: boolean | undefined; why: string }> {
+  return activity.during('advisor', 'review', async () => {
+    // 답을 받지 못했으면 한 번 더 묻는다.
+    for (let tries = 0; tries < 2; tries++) {
+      const text = await advisor.ask([{ type: 'text', text: `[뜻풀이]\n${facts()}\n\n${question}\n첫 줄에 예 또는 아니오만 쓰고, 다음 줄에 까닭을 한 문장으로 쓴다.` }], 60)
+      const why = text.split('\n').slice(1).join(' ').trim().slice(0, 300)
+      if (/^\s*예/.test(text)) return { verdict: true, why }
+      if (/^\s*아니/.test(text)) return { verdict: false, why }
+      console.error(`감독이 뜻풀이에 답하지 못함(${tries + 1}번째): ${text.slice(0, 80) || '(없음)'}`)
+    }
+    return { verdict: undefined, why: '' }
+  })
 }
 
 
@@ -238,7 +243,7 @@ export function approval(what: string, heard: string): { verdict: Promise<boolea
 
 /** 일정으로 시작한 일에서, 하려는 동작이 사용자가 일정을 걸 때 미리 허락한 범위 안인지 감독이 정한다. */
 export async function permitted(what: string, allowed: string): Promise<boolean> {
-  const text = await advisor.ask([{ type: 'text', text: `[미리 허락]\n사용자가 일정을 걸 때 미리 허락한 범위: ${allowed}\n비서가 지금 하려는 동작: ${what}` }], 45)
+  const text = await activity.during('advisor', 'permit', () => advisor.ask([{ type: 'text', text: `[미리 허락]\n사용자가 일정을 걸 때 미리 허락한 범위: ${allowed}\n비서가 지금 하려는 동작: ${what}` }], 45))
   console.error(`감독의 미리 허락 판단: ${text.slice(0, 200) || '(없음)'}`)
   return /^\s*승인/.test(text)
 }
@@ -257,10 +262,14 @@ export const finish: HookCallbackMatcher = {
       stuck = ''
       send({ t: 'step', text: '결과를 살펴보는 중' })
       let verdict = ''
+      // 오류나 시간 초과로 끝나도 판정 활동의 끝을 낸다.
+      const doing = activity.begin('advisor', 'review')
       try {
         verdict = await advisor.ask([...(await advisor.screen()), { type: 'text', text: `[판정]\n${facts(input.last_assistant_message ?? '')}` }], 150)
       } catch (e) {
         console.error('판정을 받지 못함:', e)
+      } finally {
+        activity.end(doing)
       }
       console.error(`감독의 판정: ${verdict.slice(0, 400) || '(없음)'}`)
       // 판정을 받지 못했으면 그대로 끝내되, 확인하지 못했다는 사실을 답에 붙인다.

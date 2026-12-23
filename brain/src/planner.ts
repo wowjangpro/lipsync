@@ -210,7 +210,7 @@ let me: ReturnType<typeof role> | null = null
 /** 한 번 살핀다. 일지가 고쳐졌으면 true. */
 /** keep 은 지금 돌고 있는 계속하는 일의 할 일 번호(없으면 undefined). */
 export async function pass(facts: string, app: () => string, keep: () => number | undefined): Promise<boolean> {
-  me ??= role('계획 담당', PLANNER_PROMPT, () => ({ desk: makeDesk(app, keep) }), ['mcp__desk'])
+  me ??= role('계획 담당', PLANNER_PROMPT, () => ({ desk: makeDesk(app, keep) }), ['mcp__desk'], { who: 'planner' })
   changed = false
   passEpoch = epoch
   const r = await callApp('peek', {})
@@ -228,6 +228,6 @@ export async function pass(facts: string, app: () => string, keep: () => number 
 }
 
 export const warm = (app: () => string, keep: () => number | undefined) => {
-  me ??= role('계획 담당', PLANNER_PROMPT, () => ({ desk: makeDesk(app, keep) }), ['mcp__desk'])
+  me ??= role('계획 담당', PLANNER_PROMPT, () => ({ desk: makeDesk(app, keep) }), ['mcp__desk'], { who: 'planner' })
   me.warm()
 }

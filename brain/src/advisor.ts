@@ -1,5 +1,6 @@
 import { createSdkMcpServer, query, tool, type Options, type Query, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
 import { z } from 'zod'
+import type { Who } from './activity.ts'
 import * as notes from './notes.ts'
 import { ADVISOR_PROMPT } from './prompt.ts'
 import { webHooks } from './web.ts'
@@ -134,6 +135,8 @@ export interface RoleOptions {
   noWeb?: boolean
   /** 대화를 바꿀 때가 되면 다음 물음을 기다리지 않고 미리 새로 연다. 답이 빨라야 하는 역할에 쓴다. */
   eager?: boolean
+  /** 이 역할의 웹 조사를 누구 것으로 알릴지. 비우면 감독. */
+  who?: Who
 }
 
 export function role(name: string, systemPrompt: string, servers: () => Record<string, ReturnType<typeof createSdkMcpServer>>, allowed: string[], opts: RoleOptions = {}) {
@@ -146,7 +149,7 @@ const options = (): Options => ({
   ...(opts.effort === null ? {} : { effort: opts.effort ?? EFFORT }),
   systemPrompt,
   tools: opts.noWeb ? [] : ['WebSearch', 'WebFetch'],
-  hooks: opts.noWeb ? {} : webHooks,
+  hooks: opts.noWeb ? {} : webHooks(opts.who ?? 'advisor'),
   mcpServers: servers(),
   strictMcpConfig: true,
   allowedTools: opts.noWeb ? allowed : [...allowed, 'WebSearch', 'WebFetch'],

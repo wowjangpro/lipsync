@@ -1,5 +1,6 @@
 import { query, type Query, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
 import { HEED, IGNORE, SYSTEM_PROMPT } from './prompt.ts'
+import * as activity from './activity.ts'
 import * as advisor from './advisor.ts'
 import * as brake from './brake.ts'
 import { makeJudge } from './approve.ts'
@@ -227,7 +228,7 @@ function open() {
       effort: EFFORT,
       systemPrompt: SYSTEM_PROMPT,
       tools: ['WebSearch', 'WebFetch'],
-      hooks: { ...webHooks, Stop: [work.finish] },
+      hooks: { ...webHooks('assistant'), Stop: [work.finish] },
       mcpServers: { mac: makeMacServer() },
       strictMcpConfig: true,
       allowedTools: ['mcp__mac', 'WebSearch', 'WebFetch'],
@@ -255,6 +256,7 @@ async function read(current: Query) {
     for await (const m of current) {
       if (m.type === 'system' && m.subtype === 'init') {
         brake.turnStarted()
+        activity.turnOpened()
         const tools = m.tools.filter((t) => t.startsWith('mcp__mac')).length
         console.error(`대화 시작: 맥 도구 ${tools}개`)
         if (tools) toolless = 0
@@ -302,6 +304,8 @@ async function read(current: Query) {
       } else if (m.type === 'result') {
         // 차례가 끝났다. 정지 때 돌던 차례였으면 미뤄 둔 그물 풀기를 여기서 한다(멈춤 대기의 말을 넘기기 전에).
         brake.turnEnded()
+        // 이 차례에 묶인 활동(판정, 상담, 인수인계 등)은 끝 신호가 늦더라도 여기서 지운다.
+        activity.turnClosed()
         // 단추로 끊긴 차례였는지는 여기서 꺼내 곧바로 내린다. 아래에서 답을 내보내기 전에 일찍 빠지는 갈래(인수인계, 멈춤 대기)가 있어, 답 곁에서 내리면 표시가 남아 다음 진짜 답이 버려진다.
         // 감독이 남긴 바로잡은 답과 확인 못함도 같은 까닭으로 여기서 꺼낸다. 남으면 다음 차례가 판정 없이 끝날 때 그 답에 묻어 나간다.
         const cut = cutByButton
@@ -366,6 +370,8 @@ async function read(current: Query) {
           else if (!cut) send({ t: 'say', text: (await work.wrapUp()) || '너무 오래 걸려서 여기서 멈췄습니다.' })
         }
         work.rest()
+        // 차례 닫힘 → 허리띠 → 인수인계 시작 차례를 지킨다. 아래에서 방금 시작한 인수인계가 지워지지 않는다.
+        activity.idled()
         send({ t: 'idle' })
         afterTurn(answer)
         if (renewSoon) renew()
@@ -381,6 +387,7 @@ async function read(current: Query) {
     const message = e instanceof Error ? e.message : String(e)
     send({ t: 'error', message, auth: /auth|401|token/i.test(message) })
     work.rest()
+    activity.turnClosed()
     send({ t: 'idle' })
     unanswered = 0
     closeTurn()
@@ -416,12 +423,15 @@ function askHandoff() {
   handing = true
   handoff = ''
   unanswered++
+  activity.begin('assistant', 'handoff')
   inbox.push({ type: 'user', parent_tool_use_id: null, message: { role: 'user', content: [{ type: 'text' as const, text: HANDOFF }] } })
+  activity.turnOpened()
 }
 
 function renew() {
   // 대화를 새로 열면 도는 차례는 없다. 오류로 끝난 차례(read 의 오류 처리가 끝에 여기로 옴)도 이것으로 끝난 것으로 친다.
   brake.turnEnded()
+  activity.turnClosed()
   cutByButton = false
   const old = inbox
   renewSoon = false
@@ -507,6 +517,8 @@ function onUser(text: string, screen: Screen, fromApp: boolean, follow?: Follow,
     return
   }
   send({ t: 'busy' })
+  // 이 말로 비서의 차례가 열린다. 정지 동안 앱이 버린 것과 어긋나지 않게 맨 앞이 같아도 한 번 다시 알린다.
+  activity.turnOpened(true)
   const during = unanswered > 0 && saids.length > 0
   unanswered++
   // 멈춘 사실의 근거로 쓸 마지막 사용자 말. 듣는 담당이 무시한 말과 앱이 보낸 글은 여기까지 오지 않거나 넣지 않는다.

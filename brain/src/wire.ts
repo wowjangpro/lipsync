@@ -55,6 +55,12 @@ export type ToApp =
   | { t: 'continue'; text: string; after?: number }
   | { t: 'say'; text: string }
   | { t: 'step'; text: string }
+  /**
+   * 조작이 나가지 않는 동안 두뇌가 지금 하고 있는 일(맨 앞 하나). what 은 종류이고 화면 낱말은 앱이 정한다. 빈 글이면 보일 활동이 없다.
+   * 종류: review(끝내도 되는지 판정) consult(상담) aim(기준 정하기) wrap(한도에 닿아 마무리) permit(미리 허락 판단) think(비서의 생각) search(웹 조사) plan(계획 살피기) handoff(인수인계 쓰기).
+   * who 는 그 일을 하는 쪽이다.
+   */
+  | { t: 'doing'; what: string; who?: 'assistant' | 'advisor' | 'planner' }
   | { t: 'call'; id: number; name: AppTool; args: unknown }
   | { t: 'error'; message: string; auth: boolean }
   | { t: 'schedule'; next: number | null; count: number }

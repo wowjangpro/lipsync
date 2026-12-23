@@ -1169,6 +1169,8 @@ await part('활동: 판정 도중 정지', async () => {
   const b = await brain('활동정지')
   await b.say(`일 해 줘 ⟦판정대기 act ${ACT}⟧ ⟦판정느림⟧ ${PLANNED}`, { hold: true })
   await b.until('판정 활동이 나감', () => b.doing() === 'review')
+  // 감독이 화면을 보는 요청(look)까지 나간 뒤에 센다.
+  await b.until('감독이 판정을 받음', () => b.roleTexts('advisor').some((t) => /^\[판정\]$/m.test(t)))
   const before = b.out().filter((m) => m.t === 'call').length
   await b.interrupt()
   await b.sleep(200)
@@ -1226,10 +1228,9 @@ await part('활동: 인수인계는 차례가 끝난 뒤 시작해도 지워지�
 })
 
 await part('활동 장부(두뇌를 띄우지 않음): 겹침 차례와 빠진 끝', async () => {
-  const path = '../src/activity.ts'
-  const a = await import(path)
+  const a = await import('../src/activity.ts')
   const lines: { what: string; who?: string }[] = []
-  a.sendWith((m: { what: string; who?: string }) => lines.push(m))
+  a.sendWith((m) => { if (m.t === 'doing') lines.push(m) })
   const whats = () => lines.map((l) => l.what)
   const last = () => lines.at(-1)?.what ?? '(없음)'
   /** 그 일을 한 뒤 새로 나간 줄의 종류들. */
