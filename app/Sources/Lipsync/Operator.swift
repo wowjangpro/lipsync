@@ -983,23 +983,23 @@ final class Operator {
         // 넣을 글이 셸을 부르거나 파일을 지우는 꼴이면, 어느 프로그램이든 넣기 전에 전문을 보여 주고 승인받는다. 비서가 스크립트라고 알린 묶음도 같다.
         // 글 안의 줄바꿈이 곧 실행일 수 있어 넣은 뒤에는 늦다.
         let typed = steps.filter { $0["action"] as? String == "type" }.compactMap { $0["text"] as? String }
-        let risk = (args["risky"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-        let script = Guard.review(typed, declared: args["script"] as? Bool ?? false)
-        if let why = Guard.forbidden(scripts: typed) {
+        // 모델이 되돌릴 수 없다고 적은 묶음도 하나도 실행하기 전에 승인을 받는다. 막을지 물을지는 Guard.entry 가 정한다.
+        switch Guard.entry(typed: typed, risky: args["risky"] as? String, declared: args["script"] as? Bool ?? false) {
+        case .block(let why):
             log.append("실행하지 않음: 차단됨: \(why)." + Guard.refusal)
             failed = true
             steps = []
-        } else if risk != nil || script != nil {
-            // 모델이 되돌릴 수 없다고 적은 묶음은 하나도 실행하기 전에 승인을 받는다.
+        case .ask(let what, let said, let detail, let texts):
             do {
-                try await confirm(risk ?? script?.why ?? "", said: risk != nil, detail: script.map { Guard.fullText($0.texts) })
-                cleared = risk != nil
-                shown = script?.texts ?? []
+                try await confirm(what, said: said, detail: detail)
+                cleared = said
+                shown = texts
             } catch let e as Failure {
                 log.append("실행하지 않음: \(e.localizedDescription)")
                 failed = true
                 steps = []
             }
+        case .pass: break
         }
         for (i, s) in steps.enumerated() {
             try Task.checkCancellation()
