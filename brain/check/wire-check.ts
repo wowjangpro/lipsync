@@ -784,6 +784,19 @@ await part('todo 로 다시 연 사이 계획 담당이 낸 계획은 그 번호
   check('계획이 [1] 번호로 일지 파일에 적힘', saved?.todo === 1 && JSON.stringify(saved?.done).includes('시험으로 그 사이 한 것'), JSON.stringify(saved))
 })
 
+await part('계획 담당이 다른 일로 먼저 살핀 뒤에도 todo 로 다시 연 일이 계속하는 일로 보임(번호 함수가 지금 값을 읽음)', async () => {
+  const b = await brain('todo번호함수')
+  // 계획 담당의 첫 살피기를 계속하는 일이 없는 일로 낸다(act 로 깸). 계획 담당의 도구 묶음은 이때 한 번 만들어져 그때 받은 번호 함수를 붙든다.
+  await b.say(`메모 하나 ⟦act ${ACT}⟧ ⟦계획 {"now":["시험으로 꾸민 다른 일"],"again_sec":600}⟧`)
+  await b.until('첫 살피기의 계획', () => planned(b) === 1)
+  await keptWithPlan(b, '시험으로 꾸민 일 하기')
+  await idleStop(b)
+  await b.say(`계속해 ${TODO_NOW} ⟦계획 {"quiet":true}⟧`)
+  await b.until('다시 연 뒤의 계획', () => planned(b) === 3)
+  const quiet = b.taps().filter((t) => t.role === 'planner' && t.tool === 'plan').at(-1)?.text ?? ''
+  check('todo 로 다시 연 뒤 계획 담당의 "계획할 것 없음" 이 거절됨(첫 살피기 때의 값이 아니라 지금 값)', quiet.includes('계속하는 일이라 계획을 그만둘 수 없다'), quiet)
+})
+
 await part('todo 로 다른 목표와 함께 다시 열면 이어받지 않고, 뒤이은 keep 은 다시 부르지 않음', async () => {
   const b = await brain('todo목표')
   await keptWithPlan(b, '시험으로 꾸민 일 하기')
