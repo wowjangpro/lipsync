@@ -5,12 +5,17 @@ import SwiftUI
 final class PanelModel: ObservableObject {
     enum Mode { case off, listening, working, speaking }
     @Published var mode = Mode.off
+    /// 지금 들리는 말. 주변 소리일 수 있어 알약에 글로 적지 않고, 떠 있는 알약의 색으로만 들리고 있음을 알린다.
     @Published var heard = ""
-    /// 일하는 중에 들린 말 가운데 비서가 자기에게 한 말로 받아들인 것. 같은 말이 또 와도 다시 뜨게 번호를 함께 둔다.
+    /// 들은 말 가운데 비서가 자기에게 한 말로 받아들인 것. 알약에 글로 적는 들은 말은 이것뿐이다. 같은 말이 또 와도 다시 뜨게 번호를 함께 둔다.
     @Published var taken = "" { didSet { takenCount += 1 } }
     @Published private(set) var takenCount = 0
     /// 비서가 받아들여 하고 있는 일. 들은 말 가운데 실제로 손을 댄 것만 들어온다.
     @Published var task = ""
+    /// 쉬던 중에 들린 말이 비서에게 한 말인지 가리는 중이다. 받아들인 일은 아직 없다.
+    @Published var judging = false
+    /// 알약이 따르는 상태. 가리기만 하는 동안은 듣는 중과 같게 두어, 관련 없는 말에 알약이 뜨거나 바뀌지 않는다.
+    var pillMode: Mode { mode == .working && judging ? .listening : mode }
     @Published var reply = ""
     /// 지금 하고 있는 단계.
     @Published var step = "" { didSet { waiting = step == Self.yielding } }
@@ -79,6 +84,8 @@ final class PanelModel: ObservableObject {
     var onSpeaks: () -> Void = {}
     var onSubmit: (String) -> Void = { _ in }
     var onTyping: (Bool) -> Void = { _ in }
+    /// 알약에 뜬 글이 바뀌었다. 점검 실행이 기록에 남긴다.
+    var onLine: (String?) -> Void = { _ in }
 }
 
 /// 최근 소리 크기들. 자주 바뀌므로 상태 바의 나머지와 따로 그린다.
@@ -151,12 +158,12 @@ struct PanelView: View {
     }
     /// 알약에 적을 한 줄. 꺼져 있으면 알약을 감춘다.
     private var line: String? {
-        switch model.mode {
+        switch model.pillMode {
         // 켜는 중에는 입술이 아직 꺼진 빛깔이라, 눌린 것을 알 수 있게 알약에 적는다.
         case .off: model.starting ? status : paused ? "멈춰 둔 일이 있어요" : nil
         // 듣기만 하고 있을 때는 알약을 감춘다. 입술의 색으로 켜져 있음을 안다.
         // 계속하는 일의 차례 사이에 뒤에서 도는 활동은 그 일 글 뒤에 곁들인다. 계속하는 일이 없으면(일이 다 끝난 뒤) 보이지 않는다.
-        case .listening: live ?? (model.waiting ? model.step : nil) ?? (model.todos.first { $0.state == "keep" }?.what).map(betweenTurns) ?? (paused ? "멈춰 둔 일이 있어요" : nil)
+        case .listening: (model.waiting ? model.step : nil) ?? (model.todos.first { $0.state == "keep" }?.what).map(betweenTurns) ?? (paused ? "멈춰 둔 일이 있어요" : nil)
         case .speaking: status
         // 기다리는 중이라는 것은 잠깐 보였다 사라지지 않고 기다리는 내내 보인다.
         // 일하는 중에는 하는 일을 계속 보여 준다. 들리는 말은 색으로만 알리고, 받아들인 말만 잠깐 적는다.
@@ -166,11 +173,11 @@ struct PanelView: View {
     }
     /// 알약의 색조. 글을 읽지 않고도 누구의 말인지, 비서가 멈춰 있는지 알 수 있게 한다.
     private var tone: PillTone {
-        if live != nil || took != nil, model.mode == .listening || model.mode == .working { return .heard }
-        if model.waiting || (model.mode != .working && paused && !keeping) { return .held }
+        if live != nil || took != nil, model.pillMode == .listening || model.pillMode == .working { return .heard }
+        if model.waiting || (model.pillMode != .working && paused && !keeping) { return .held }
         // 손을 움직이고 있지 않을 때는 물러나 보이게 한다: 계속하는 일의 쉬는 틈, 그리고 일하는 중에 새 단계 없이 시킨 일만 떠 있을 때.
-        if model.mode == .listening && keeping { return .idle }
-        if model.mode == .working && passing == nil { return .idle }
+        if model.pillMode == .listening && keeping { return .idle }
+        if model.pillMode == .working && passing == nil { return .idle }
         return .plain
     }
 
@@ -209,7 +216,7 @@ struct PanelView: View {
                     Text(line).lineLimit(1).truncationMode(.head).frame(maxWidth: 320).fixedSize()
                         .opacity(tone == .idle ? 0.82 : 1)
                         .id(line).transition(.opacity)
-                    if model.mode == .working || model.mode == .speaking || keeping {
+                    if model.pillMode == .working || model.pillMode == .speaking || keeping {
                         Button(action: model.onStop) {
                             Image(systemName: "stop.fill").font(.system(size: 8, weight: .bold)).foregroundStyle(.black)
                                 .frame(width: 20, height: 20).background(.white, in: Circle())
@@ -224,7 +231,7 @@ struct PanelView: View {
                         .buttonStyle(.plain).accessibilityLabel("이어 하기")
                     }
                 }
-                .pill(button: model.mode == .working || model.mode == .speaking || keeping || paused, tone: tone).padding(.top, -12)
+                .pill(button: model.pillMode == .working || model.pillMode == .speaking || keeping || paused, tone: tone).padding(.top, -12)
                 .animation(.easeInOut(duration: 0.2), value: tone)
             }
             if model.question != nil || model.todos.count > 1 {
@@ -279,6 +286,7 @@ struct PanelView: View {
             }
         }
         .animation(.easeInOut(duration: 0.2), value: line)
+        .onChange(of: line, initial: true) { _, now in model.onLine(now) }
         .task(id: model.heard) {
             guard !model.heard.isEmpty else { return live = nil }
             live = model.heard

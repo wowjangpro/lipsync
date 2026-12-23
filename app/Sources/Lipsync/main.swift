@@ -973,7 +973,7 @@ if let path = value("--transcribe") {
             bubble.set(hint.handle(.mode(.listening)))
             m.heard = "크롬에서 오늘 날씨 찾아서 메모에 적어 줘"
             await wide("hint-2-heard")
-            say("듣는 중 + 들은 말")
+            say("듣는 중 + 들리는 말(알약 없음)")
             m.heard = ""
             // 화면 오른쪽 끝으로 밀면 왼쪽으로 넘어가는지, 가운데로 돌아오면 오른쪽으로 돌아오는지 본다.
             if let s = panel.screen?.visibleFrame {
@@ -1261,7 +1261,7 @@ if let path = value("--transcribe") {
         await shot("3-talking-no-pill")
         m.heard = "크롬에서 오늘 날씨 찾아 줘"
         await talk(true)
-        await shot("4-talking-pill")
+        await shot("4-talking-no-pill")
         await talk(false)
         try? await Task.sleep(for: .seconds(2.2))
         m.mode = .working; m.task = "크롬에서 오늘 날씨 찾아 줘"; m.step = "크롬 주소창에 검색어 입력"
@@ -1723,6 +1723,10 @@ if let path = value("--transcribe") {
 } else if arguments.first == "--script-check" {
     // 점검: 넣을 글의 내용 검사(셸 부르기, 파일 지우기, 무조건 막기)와 전문 승인의 판정을 화면 없이 센다.
     ScriptCheck.run()
+} else if arguments.first == "--heard-check" {
+    // 점검: 들은 말 가운데 비서에게 한 말만 알약에 나오는지를 화면에 띄우지 않고 센다.
+    Task { @MainActor in await HeardCheck.run() }
+    app.run()
 } else {
     // 보통 실행. 이 갈래가 아는 옵션 밖의 것이 있으면 뜨지 않고 끝낸다.
     if let bad = Launch.unknown(in: arguments) {
