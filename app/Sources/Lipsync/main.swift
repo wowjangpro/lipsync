@@ -883,6 +883,18 @@ if let path = value("--transcribe") {
                 hinted(room: 605) { $0.mode = .listening; $0.hearing = true; $0.heard = "크롬에서 오늘 날씨 찾아서 메모에 적어 줘" }
                 hinted(room: 500) { _ in }
             }
+            // 조작이 멈춘 구간의 활동: 하는 일 뒤에 곁들임, 긴 하는 일에서도 꼬리의 낱말이 남음, 계속하는 일의 차례 사이.
+            HStack(alignment: .top, spacing: 10) {
+                panel { $0.mode = .working; $0.hearing = true; $0.task = "이 메일 보내 줘"; $0.activityDelay = .zero; $0.doing = "review" }
+                panel {
+                    $0.mode = .working; $0.hearing = true; $0.task = "크롬에서 오늘 날씨를 찾아서 메모 앱의 오늘 할 일 맨 아래에 한 줄로 적어 줘"
+                    $0.activityDelay = .zero; $0.doing = "think"
+                }
+                panel {
+                    $0.mode = .listening; $0.hearing = true; $0.todos = [("받은 편지함을 계속 지켜보기", "keep", "")]
+                    $0.activityDelay = .zero; $0.doing = "plan"
+                }
+            }
         }
         .padding(20)
         .background(LinearGradient(colors: [Color(red: 0.16, green: 0.45, blue: 0.62), Color(red: 0.86, green: 0.84, blue: 0.80)], startPoint: .top, endPoint: .bottom))

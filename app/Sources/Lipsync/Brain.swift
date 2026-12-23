@@ -11,6 +11,8 @@ final class Brain {
         case todos([(what: String, state: String, note: String)])
         case proceed(String, after: Double)
         case step(String)
+        /// 조작이 나가지 않는 동안 두뇌가 지금 하고 있는 일의 종류와 그 일을 하는 쪽. 종류가 빈 글이면 보일 활동이 없다.
+        case doing(String, who: String)
         case call(id: Int, name: String, args: [String: Any])
         case error(String, auth: Bool)
         /// 걸어 둔 일정 가운데 가장 가까운 때와 개수.
@@ -253,6 +255,7 @@ final class Brain {
             onEvent(.todos((m["items"] as? [[String: Any]] ?? []).map { ($0["what"] as? String ?? "", $0["state"] as? String ?? "", $0["note"] as? String ?? "") }))
         case "continue": onEvent(.proceed(m["text"] as? String ?? "", after: (m["after"] as? NSNumber)?.doubleValue ?? 0.3))
         case "step": onEvent(.step(m["text"] as? String ?? ""))
+        case "doing": onEvent(.doing(m["what"] as? String ?? "", who: m["who"] as? String ?? ""))
         case "schedule": onEvent(.schedule(next: (m["next"] as? NSNumber)?.doubleValue, count: m["count"] as? Int ?? 0))
         case "due":
             onEvent(.due(Due(id: m["id"] as? Int ?? 0, text: m["text"] as? String ?? "", what: m["what"] as? String ?? "", level: m["level"] as? String ?? "normal",
