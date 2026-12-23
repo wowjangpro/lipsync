@@ -175,6 +175,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // 좁은 화면에서 입술 옆에 자리가 없으면 띄우지 않는다. 실행 시작보다 먼저 넘겨 안 띄운 것이 세어지지 않게 한다.
         bubble.onRoom = { [weak self] in self?.tell(.room(enough: $0)) }
         tell(.room(enough: bubble.hasRoom))
+        // 입술이 숨거나 다시 보이는 것은 창이 알린다. 알림이나 글 칸으로 다시 보일 때도 말풍선이 따라온다.
+        panel.onShown = { [weak self] in self?.tell(.character(shown: $0)) }
         modeWatch = model.$mode.removeDuplicates().sink { [weak self] m in self?.tell(.mode(m)) }
         buildMenus()
         registerHotKey()
@@ -226,7 +228,6 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         m.onDeleteToken = { [weak self] in self?.deleteToken() }
         m.onPanel = { [weak self] on in
             if on { self?.panel.orderFrontRegardless() } else { self?.panel.orderOut(nil) }
-            self?.tell(.character(shown: on))
         }
         m.onHotKey = { [weak self] in self?.bindHotKey() ?? false }
         m.onTypeKey = { [weak self] in self?.bindTypeKey() ?? false }
@@ -1181,7 +1182,6 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     @objc private func togglePanel() {
         if panel.isVisible { panel.orderOut(nil) } else { panel.orderFrontRegardless() }
-        tell(.character(shown: panel.isVisible))
     }
     @objc private func quit() { NSApp.terminate(nil) }
     func applicationWillTerminate(_ n: Notification) { brain.stop() }

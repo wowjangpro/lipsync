@@ -456,6 +456,19 @@ final class StatusPanel: NSPanel {
 
     override var canBecomeKey: Bool { wantsKey }
 
+    /// 보임이 실제로 바뀌었을 때만 알린다. 이미 보이는 창을 다시 앞으로 내는 것은 알리지 않는다.
+    override func orderFrontRegardless() {
+        let was = isVisible
+        super.orderFrontRegardless()
+        if isVisible != was { onShown?(isVisible) }
+    }
+
+    override func orderOut(_ sender: Any?) {
+        let was = isVisible
+        super.orderOut(sender)
+        if isVisible != was { onShown?(isVisible) }
+    }
+
     /// 글로 시키는 칸을 열고 닫는다. 열려 있는 동안만 글쇠를 받는다.
     /// 쓰던 글은 닫혀도 남는다. 보내거나 취소 단추를 눌렀을 때만 지운다. 다른 창이 앞에 와서 닫혔다가 다시 열어도 이어서 쓸 수 있다.
     func typing(_ on: Bool) {
