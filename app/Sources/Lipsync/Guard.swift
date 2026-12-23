@@ -325,6 +325,14 @@ enum Guard {
         if let why = joined ?? (declared ? "스크립트 실행" : nil) { return (why, typed) }
         return nil
     }
+    /// 한 묶음을 시작하기 전의 결정: 막거나, 승인을 묻거나(전문과 보여 준 글이 딸릴 수 있다), 그냥 지나간다.
+    enum Entry { case block(String), ask(what: String, said: Bool, detail: String?, shown: [String]), pass }
+    static func entry(typed: [String], risky: String?, declared: Bool) -> Entry {
+        let risk = risky.flatMap { $0.isEmpty ? nil : $0 }
+        let script = review(typed, declared: declared)
+        if risk == nil, script == nil { return .pass }
+        return .ask(what: risk ?? script?.why ?? "", said: risk != nil, detail: script.map { fullText($0.texts) }, shown: script?.texts ?? [])
+    }
     /// 승인 창에 보일 전문. 글 하나면 넣는 글 그대로다.
     static func fullText(_ texts: [String]) -> String {
         texts.count == 1 ? texts[0] : texts.enumerated().map { "[입력 \($0.offset + 1)]\n\($0.element)" }.joined(separator: "\n")
