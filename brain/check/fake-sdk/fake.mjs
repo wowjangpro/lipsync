@@ -9,6 +9,7 @@
 //   ⟦창 도구 JSON⟧ 이 차례는 곧바로 마치고, 이어서 스스로 새 차례를 시작해(남은 말로 도는 차례를 흉내 냄) 신호가 오거나 1.5초가 지나면 그 도구를 부르고 마친다.
 //   ⟦창늦은결과⟧ 이 차례는 곧바로 마치고 스스로 새 차례를 시작해, 신호를 받고도 2초 뒤에야 결과를 낸다(입력이 닫힌 옛 대화가 하던 차례를 늦게 마치는 것을 흉내 냄).
 //   ⟦도구 JSON⟧ 표시가 여럿이면 적힌 차례대로 모두 부른다. ⟦sleep {"ms":N}⟧ 은 도구가 아니라 그만큼 쉰다.
+//   ⟦web {"query":"글","ms":N,"post":false}⟧ 는 도구가 아니라 웹 검색의 앞 훅(PreToolUse)을 부르고 N 밀리초 뒤 뒤 훅(PostToolUse)을 부른다. post 가 false 면 뒤 훅 없이 끝난다(도구가 실패해 뒤 훅이 안 오는 것을 흉내 냄).
 //   그 밖에는 짧은 물음으로 답하고 차례를 마친다(물음으로 끝내야 남은 할 일 알림이 쌓여 할 일이 저절로 멈추지 않는다).
 //   인수인계 부탁을 받으면 신호가 올 때까지 기다렸다가 글을 쓰고 마친다.
 // 듣는 담당: 들린 말 칸에 ⟦들음⟧ 이면 (들음), ⟦무시⟧ 면 (무시), ⟦늦게⟧ 면 0.4초 뒤 (모름), 그 밖에는 곧바로 (모름).
@@ -52,6 +53,7 @@ export function fakeQuery({ prompt, options }) {
   put({ role, open: true })
   let release = null
   let signalled = false
+  let webs = 0
   const hold = () => new Promise((r) => (release = r))
   /** 끝내기 훅(Stop)을 부른다. 진짜 CLI 처럼 차례를 마치려 할 때 한 번. */
   async function stopHooks(last) {
@@ -62,6 +64,17 @@ export function fakeQuery({ prompt, options }) {
     const handler = options?.mcpServers?.[server]?.handlers?.get(name)
     const back = handler ? await handler(JSON.parse(json), {}) : { content: [{ type: 'text', text: `도구 ${name} 없음` }] }
     put({ role, tool: name, text: textOf(back?.content) })
+  }
+  /** 웹 검색의 앞뒤 훅을 부른다. */
+  async function web({ query = '시험으로 꾸민 검색', ms = 0, post = true }) {
+    const input = { tool_name: 'WebSearch', tool_input: { query }, tool_use_id: `web-${++webs}` }
+    const fire = async (event, more = {}) => {
+      for (const m of options?.hooks?.[event] ?? []) for (const h of m.hooks) await h({ hook_event_name: event, ...input, ...more }, input.tool_use_id, { signal: new AbortController().signal })
+    }
+    await fire('PreToolUse')
+    await sleep(ms)
+    if (post) await fire('PostToolUse', { tool_response: [] })
+    put({ role, web: query })
   }
   async function* run() {
     const source = typeof prompt === 'string' ? [{ message: { content: prompt } }] : prompt
@@ -176,6 +189,7 @@ export function fakeQuery({ prompt, options }) {
       }
       for (const [, name, json] of said.matchAll(/⟦(\w+) ([\s\S]*?)⟧/g)) {
         if (name === 'sleep') await sleep(JSON.parse(json).ms)
+        else if (name === 'web') await web(JSON.parse(json))
         else await call(name, json)
       }
       // 물음으로 끝내 두뇌가 남은 할 일을 이어 시키지 않게 한다(앱 차례가 쌓여 할 일이 저절로 멈추지 않도록).

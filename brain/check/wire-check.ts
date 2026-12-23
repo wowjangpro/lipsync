@@ -129,6 +129,12 @@ async function brain(name: string, opts: { home?: string; schedule?: object[]; e
     says: (part: string) => out.filter((m) => m.t === 'say' && String(m.text).includes(part)).length,
     inits: () => taps().filter((t) => t.role === 'assistant' && t.init).length,
     judged: () => taps().filter((t) => t.role === 'assistant' && t.judged).length,
+    /** 앱으로 나간 활동(doing)의 종류를 나간 차례대로. 빈 글은 "보일 활동 없음". */
+    doings: () => out.filter((m) => m.t === 'doing').map((m) => String(m.what ?? '')),
+    /** 지금 맨 앞: 마지막으로 나간 활동. 하나도 안 나갔으면 빈 글. */
+    doing: () => String(out.findLast((m) => m.t === 'doing')?.what ?? ''),
+    /** 나간 줄 i 번째의 바로 앞까지에서 마지막으로 나간 활동. 그 앞에 하나도 없으면 '(없음)'. */
+    doingBefore: (i: number) => String(out.slice(0, Math.max(i, 0)).findLast((m) => m.t === 'doing')?.what ?? '(없음)'),
     bodies: () => bodies().length,
     schedule: (): { id: number }[] => { try { return JSON.parse(readFileSync(join(guides, 'schedule.json'), 'utf8')) } catch { return [] } },
     stop() { p.kill('SIGKILL'); alive = null },
@@ -700,6 +706,7 @@ await part('끝낼 때가 아니라는 감독의 답이면 막히고 감독의 �
   await b.say(`400점 넘을 때까지 해 줘 ${GOAL}`)
   await b.say('그 방법 말고 다르게 해 ⟦todo {"items":[{"id":1,"state":"paused","note":"시험으로 멈춤"}]}⟧ ⟦뜻아니오⟧')
   const text = b.toolText('todo')
+  check('뜻풀이를 묻는 동안 review 가 나갔다 빠짐', b.doings().includes('review') && b.doings().slice(b.doings().lastIndexOf('review') + 1).length > 0, JSON.stringify(b.doings()))
   check('막힌 글에 감독의 까닭 줄이 실리고 옛 안내(order 에 적어)가 없음', text.includes('감독이 보기에 끝낼 때가 아니다: 시험으로 꾸민 까닭: 아직 끝낼 때가 아니다.') && text.includes('계속하는 일은 그대로 남았다') && !text.includes('order'), text)
   await b.say('⟦todo {"items":[{"what":"시험으로 나중에 할 일","state":"later"}]}⟧')
   check('막혔으면 계속하는 일이 그대로 남음', b.toolText('todo').includes('[1] 멈출 때까지 계속하는 중'), b.toolText('todo'))
@@ -1106,6 +1113,193 @@ await part('묶인 일정이 있는 채로 두뇌가 다시 뜸', async () => {
   const c = await brain('다시뜸', { home: b.home })
   await c.until('새 두뇌의 일정 알림', () => c.dues(1).length === 1)
   check('새 두뇌가 그 일정을 늦은 일정으로 다시 알림(사실 줄 없음)', !c.dues(1)[0]!.includes('멈춘 동안'), c.dues(1)[0])
+})
+
+// ---- 조작이 멈춘 구간의 활동 알림(doing) ----
+// 두뇌가 지금 맨 앞의 활동 하나를 종류로 알리고(바뀔 때만), 조작이 나가거나 차례가 끝나면 빈 것으로 지우는지 본다.
+
+const PLANNED = '⟦계획 {"now":["시험으로 꾸민 할 것"],"again_sec":600}⟧'
+const seq = (b: Brain) => JSON.stringify(b.doings())
+
+await part('활동: 판정하는 동안 review 가 나가고 판정이 끝나면 빠짐', async () => {
+  const b = await brain('활동판정')
+  await b.say(`일 해 줘 ⟦판정 act ${ACT}⟧ ⟦판정느림⟧ ${PLANNED}`)
+  await b.until('활동이 비워짐', () => b.doing() === '', 3000)
+  const out = b.out()
+  const review = out.findIndex((m) => m.t === 'doing' && m.what === 'review')
+  const look = out.findIndex((m, i) => i > review && m.t === 'call' && m.name === 'look')
+  const idle = out.findIndex((m) => m.t === 'idle')
+  const after = out.findIndex((m, i) => i > review && m.t === 'doing' && m.what !== 'review')
+  check('review 가 감독의 look 요청보다 먼저 나가고 그 요청 때 맨 앞임', review >= 0 && look > review && b.doingBefore(look) === 'review', seq(b))
+  check('review 에 누구(advisor)가 실림', review >= 0 && out[review]!.who === 'advisor', JSON.stringify(out[review]))
+  check('판정이 끝나면 차례가 끝나기(idle) 전에 review 가 빠짐', review >= 0 && after > look && after < idle, seq(b))
+  check('판정 차례의 활동이 생각 → 조작(빈 것) → 생각 → 검토 → 생각 → 빈 것 차례로 나감', seq(b) === JSON.stringify(['think', '', 'think', 'review', 'think', '']), seq(b))
+})
+
+await part('활동: 조작과 조작 사이의 생각', async () => {
+  const b = await brain('활동사이')
+  await b.say(`일 해 줘 ⟦act ${ACT}⟧⟦sleep {"ms":300}⟧⟦act ${ACT}⟧ ${PLANNED}`)
+  await b.until('활동이 비워짐', () => b.doing() === '', 3000)
+  const out = b.out()
+  const acts = out.flatMap((m, i) => (m.t === 'call' && m.name === 'act' ? [i] : []))
+  const peek = out.findIndex((m) => m.t === 'call' && m.name === 'peek')
+  const first = out.slice(0, acts[0] ?? 0).filter((m) => m.t === 'doing').map((m) => m.what)
+  check('첫 조작 앞에 think 가 나가고, 조작 요청 바로 앞의 활동은 빈 것', acts.length === 2 && JSON.stringify(first) === JSON.stringify(['think', '']), `조작 ${acts.length}번, 첫 조작 앞 ${JSON.stringify(first)}`)
+  check('비서의 조작 요청마다 바로 앞 줄이 빈 활동', acts.length === 2 && acts.every((i) => out[i - 1]?.t === 'doing' && out[i - 1]!.what === ''), JSON.stringify(acts.map((i) => out[i - 1])))
+  check('계획 담당의 peek 요청 앞은 빈 것이 아님(비서의 조작이 아니므로 지우지 않음)', peek > 0 && b.doingBefore(peek) === 'think', `peek 앞 ${b.doingBefore(peek)}`)
+  check('think 에 누구(assistant)가 실림', out.some((m) => m.t === 'doing' && m.what === 'think' && m.who === 'assistant'), seq(b))
+  check('결과가 돌아오면 다시 think, 차례가 끝나면 빈 것(차례가 열린 동안 계획 담당은 맨 앞에 안 나옴)', seq(b) === JSON.stringify(['think', '', 'think', '', 'think', '']), seq(b))
+})
+
+await part('활동: 계획 담당은 차례가 끝난 뒤에만 맨 앞에 나옴', async () => {
+  const b = await brain('활동겹침')
+  await b.say(`일 해 줘 ⟦판정 act ${ACT}⟧ ⟦판정느림⟧ ⟦계획느림 {"now":["시험으로 꾸민 할 것"],"again_sec":600}⟧`)
+  const out = b.out()
+  const look = out.findIndex((m) => m.t === 'call' && m.name === 'look')
+  const plan = out.findIndex((m) => m.t === 'doing' && m.what === 'plan')
+  check('판정 중에는 뒤에서 계획 담당이 돌아도 think·plan 이 아니라 review', look > 0 && b.doingBefore(look) === 'review', `look 앞 ${b.doingBefore(look)}`)
+  check('차례가 열린 동안 plan 은 나가지 않고, 차례가 끝난 뒤 아직 도는 계획 담당이 plan 으로 나옴', seq(b) === JSON.stringify(['think', '', 'think', 'review', 'think', 'plan']), seq(b))
+  check('plan 에 누구(planner)가 실림', plan >= 0 && out[plan]!.who === 'planner', JSON.stringify(out[plan]))
+  await b.until('계획 담당이 적음', () => b.out().some((m) => m.t === 'step' && String(m.text).startsWith('계획:')), 4000)
+  await b.sleep(200)
+  check('계획 담당이 끝나면 빈 것', seq(b) === JSON.stringify(['think', '', 'think', 'review', 'think', 'plan', '']), seq(b))
+})
+
+await part('활동: 판정 도중 정지', async () => {
+  const b = await brain('활동정지')
+  await b.say(`일 해 줘 ⟦판정대기 act ${ACT}⟧ ⟦판정느림⟧ ${PLANNED}`, { hold: true })
+  await b.until('판정 활동이 나감', () => b.doing() === 'review')
+  const before = b.out().filter((m) => m.t === 'call').length
+  await b.interrupt()
+  await b.sleep(200)
+  check('정지 뒤 앱으로 나간 조작 요청 0', b.out().filter((m) => m.t === 'call').length === before, `정지 앞 ${before}개, 지금 ${b.out().filter((m) => m.t === 'call').length}개`)
+  check('멈춘 차례가 끝나면 활동이 남지 않음(마지막이 빈 것)', b.doings().includes('review') && b.doing() === '', seq(b))
+})
+
+for (const [name, said, seen] of [
+  ['빈 판정', `일 해 줘 ⟦판정 act ${ACT}⟧ ⟦판정없음⟧ ${PLANNED}`, 'review'],
+  ['판정 뒤 오류', `일 해 줘 ⟦판정오류 act ${ACT}⟧ ${PLANNED}`, 'review'],
+  ['차례가 오류로 끝남', '일 해 줘 ⟦대기오류⟧', 'think'],
+] as const) {
+  await part(`활동: ${name}에도 끝이 빠지지 않음`, async () => {
+    const b = await brain('활동끝')
+    if (seen === 'think') {
+      await b.say(said, { hold: true })
+      await b.until('생각 활동이 나감', () => b.doing() === 'think')
+      await b.interrupt()
+    } else await b.say(said)
+    await b.sleep(300)
+    check(`${name}: ${seen} 이 나갔고 마지막 활동은 빈 것`, b.doings().includes(seen) && b.doing() === '', seq(b))
+  })
+}
+
+await part('활동: 상담은 consult 로, 웹 조사는 search 로, 미리 허락 판단은 permit 으로 나감', async () => {
+  const b = await brain('활동감싸기')
+  await b.say('도와줘 ⟦consult {"question":"시험으로 꾸민 물음"}⟧')
+  const out = b.out()
+  const look = out.findIndex((m) => m.t === 'call' && m.name === 'look')
+  check('consult 가 감독의 look 요청보다 먼저 나가고 답이 오면 빠짐', look > 0 && b.doingBefore(look) === 'consult' && seq(b) === JSON.stringify(['think', 'consult', 'think', '']), seq(b))
+  check('consult 에 누구(advisor)가 실림', out.some((m) => m.t === 'doing' && m.what === 'consult' && m.who === 'advisor'), seq(b))
+  const from = b.doings().length
+  await b.say('찾아봐 ⟦web {"query":"시험으로 꾸민 검색","ms":200}⟧⟦web {"query":"시험으로 꾸민 둘째 검색","ms":100,"post":false}⟧⟦look {}⟧')
+  check('비서의 웹 조사는 뒤 훅에서 끝나고, 뒤 훅이 안 와도 다음 조작이 나갈 때 닫힘', JSON.stringify(b.doings().slice(from)) === JSON.stringify(['think', 'search', 'think', 'search', '', 'think', '']), JSON.stringify(b.doings().slice(from)))
+  check('비서의 search 에 누구(assistant)가 실림', b.out().some((m) => m.t === 'doing' && m.what === 'search' && m.who === 'assistant'), seq(b))
+  const then = b.doings().length
+  b.write({ t: 'permit', what: '시험으로 꾸민 동작', allowed: '시험으로 꾸민 범위' })
+  await b.until('미리 허락 판단이 돌아옴', () => b.out().some((m) => m.t === 'permitted'))
+  await b.sleep(100)
+  const last = b.out().findLastIndex((m) => m.t === 'permitted')
+  check('미리 허락 판단 동안 permit 이 나가고 답이 나갈 때에는 빠져 있음', JSON.stringify(b.doings().slice(then)) === JSON.stringify(['permit', '']) && b.doingBefore(last) === '', JSON.stringify(b.doings().slice(then)))
+})
+
+await part('활동: 인수인계는 차례가 끝난 뒤 시작해도 지워지지 않고 handoff 로 나감', async () => {
+  const b = await brain('활동인수인계', { env: { LIPSYNC_MAX_IMAGES: '1' } })
+  await b.say('이거 해 줘', { image: true })
+  await b.until('인수인계 활동이 나감', () => b.doing() === 'handoff', 3000)
+  const out = b.out()
+  const idle = out.findIndex((m) => m.t === 'idle')
+  const handoff = out.findIndex((m) => m.t === 'doing' && m.what === 'handoff')
+  check('handoff 는 idle 뒤에 나가 남아 있음(차례 닫힘과 idle 허리띠에 지워지지 않음)', handoff > idle && idle > 0 && out[handoff]!.who === 'assistant', seq(b))
+  await b.interrupt(false)
+  await b.until('인수인계가 끝나 활동이 비워짐', () => b.doing() === '', 3000)
+  check('인수인계가 끝나면 빈 것', b.doing() === '', seq(b))
+})
+
+await part('활동 장부(두뇌를 띄우지 않음): 겹침 차례와 빠진 끝', async () => {
+  const path = '../src/activity.ts'
+  const a = await import(path)
+  const lines: { what: string; who?: string }[] = []
+  a.sendWith((m: { what: string; who?: string }) => lines.push(m))
+  const whats = () => lines.map((l) => l.what)
+  const last = () => lines.at(-1)?.what ?? '(없음)'
+  /** 그 일을 한 뒤 새로 나간 줄의 종류들. */
+  const after = (run: () => void) => {
+    const from = lines.length
+    run()
+    return JSON.stringify(whats().slice(from))
+  }
+  const same = (got: string, want: string[]) => got === JSON.stringify(want)
+
+  let got = after(() => a.turnOpened())
+  check('장부: 차례가 열리면 think', same(got, ['think']) && lines.at(-1)?.who === 'assistant', got)
+  let plan = 0
+  got = after(() => { plan = a.begin('planner', 'plan'); a.end(plan) })
+  check('장부: 맨 앞이 안 바뀌면 줄이 안 나감(차례가 열린 동안의 계획 담당)', same(got, []), got)
+  got = after(() => { a.opOut(); a.opBack() })
+  check('장부: 비서의 조작이 나가면 빈 것, 돌아오면 think', same(got, ['', 'think']), got)
+
+  let review = 0
+  got = after(() => { review = a.begin('advisor', 'review'); a.searchBegan('advisor', '가') })
+  check('장부: 판정 중 감독이 웹을 찾으면 search 가 맨 앞', same(got, ['review', 'search']) && lines.at(-1)?.who === 'advisor', got)
+  got = after(() => a.end(review))
+  check('장부: 감독의 search 가 뒤 훅 없이 남은 채 판정이 끝나면 함께 지워짐(search 로 돌아가지 않음)', same(got, ['think']), got)
+  got = after(() => { a.end(review); a.end(review); a.searchEnded('advisor', '가') })
+  check('장부: 끝을 여러 번 불러도 줄이 안 나감', same(got, []), got)
+
+  got = after(() => { review = a.begin('advisor', 'review'); a.turnClosed() })
+  check('장부: 판정이 열린 채 차례가 닫히면 빈 것(끊긴 차례의 판정이 남지 않음)', same(got, ['review', '']), got)
+  let fresh = 0
+  got = after(() => { a.end(review); a.turnOpened(); fresh = a.begin('advisor', 'review'); a.end(review) })
+  check('장부: 늦게 온 옛 끝은 줄을 내지 않고 새 차례의 같은 종류를 지우지 않음', same(got, ['think', 'review']) && last() === 'review', got)
+  got = after(() => { a.end(fresh); a.turnClosed() })
+  check('장부: 새 판정이 끝나면 think, 차례가 닫히면 빈 것', same(got, ['think', '']), got)
+
+  got = after(() => { a.turnOpened(); a.searchBegan('assistant', '나'); a.opOut(); a.opBack() })
+  check('장부: 비서의 search 가 뒤 훅 없이 남으면 다음 조작이 나갈 때 닫힘', same(got, ['think', 'search', '', 'think']), got)
+  got = after(() => { a.searchBegan('assistant', '다'); a.searchBegan('assistant', '라'); a.searchEnded('assistant', '다'); a.searchEnded('assistant', '라') })
+  check('장부: 비서의 다음 앞 훅이 앞선 search 를 닫고, 옛 것의 늦은 끝은 새 것을 지우지 않음', same(got, ['search', 'think']), got)
+  got = after(() => { a.searchBegan('assistant', '마'); a.turnClosed() })
+  check('장부: 비서의 search 는 차례가 닫히면 지워짐', same(got, ['search', '']), got)
+
+  let wrap = 0
+  got = after(() => { wrap = a.begin('advisor', 'wrap'); a.turnClosed(); a.idled() })
+  check('장부: 차례가 닫힌 뒤 시작한 wrap 은 닫힘과 허리띠에 지워지지 않음', same(got, ['wrap']), got)
+  got = after(() => a.end(wrap))
+  check('장부: wrap 은 제 끝으로 빠짐', same(got, ['']), got)
+
+  let permit = 0
+  got = after(() => { permit = a.begin('advisor', 'permit'); a.turnOpened(); a.turnClosed() })
+  check('장부: permit 은 차례에 묶이지 않아 닫힘에 남음', same(got, ['permit']), got)
+  got = after(() => a.end(permit))
+  check('장부: permit 은 제 끝으로 빠짐', same(got, ['']), got)
+
+  got = after(() => { plan = a.begin('planner', 'plan'); a.turnOpened(); review = a.begin('advisor', 'review'); a.searchBegan('planner', '바'); a.end(review); a.turnClosed() })
+  check('장부: 뒤에서 도는 plan 은 차례가 닫혀 있을 때만 맨 앞, 계획 담당의 search 도 뒤에서 도는 것', same(got, ['plan', 'think', 'review', 'think', 'search']) && lines.at(-1)?.who === 'planner', got)
+  got = after(() => a.end(plan))
+  check('장부: 계획 살피기가 끝나면 계획 담당의 search 도 함께 지워짐', same(got, ['']), got)
+
+  got = after(() => { a.turnOpened(true); a.turnOpened(true); a.turnOpened() })
+  check('장부: 말을 받아 차례를 열 때는 맨 앞이 같아도 한 번 다시 보냄(차례 시작 알림에서는 다시 보내지 않음)', same(got, ['think', 'think']), got)
+
+  let handoff = 0
+  got = after(() => { a.turnClosed(); a.idled(); handoff = a.begin('assistant', 'handoff'); a.turnOpened(); a.idled() })
+  check('장부: 닫힘 → 허리띠 → 인수인계 시작 차례에서 방금 시작한 handoff 가 남음', same(got, ['', 'handoff']), got)
+  got = after(() => { a.turnClosed(); a.end(handoff) })
+  check('장부: handoff 는 그 차례가 닫히면 지워지고 늦은 끝은 줄을 내지 않음', same(got, ['']), got)
+
+  got = after(() => { a.searchBegan('advisor', '사'); a.searchBegan('planner', '아'); a.searchBegan('assistant', '자') })
+  check('장부: 주인 활동이 없는 감독·계획 담당의 search, 차례가 닫힌 뒤의 비서 search 는 시작하지 않음', same(got, []), got)
+  a.sendWith(null)
 })
 
 console.log(`점검 ${checked}개 가운데 실패 ${failed}개 (${((Date.now() - began) / 1000).toFixed(1)}초)`)
