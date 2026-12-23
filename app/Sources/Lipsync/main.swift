@@ -635,7 +635,7 @@ if let path = value("--transcribe") {
     }
     app.run()
 } else if let dir = value("--settings-shots") {
-    // 설정 창의 탭마다 그림으로 남긴다. 자료는 LIPSYNC_GUIDES · LIPSYNC_HISTORY 의 것을 읽고, 아무것도 바꾸지 않는다.
+    // 설정 창의 탭마다(안내 탭까지 일곱) 그림으로 남긴다. 자료는 LIPSYNC_GUIDES · LIPSYNC_HISTORY 의 것을 읽고, 아무것도 바꾸지 않는다.
     Task { @MainActor in
         let m = SettingsModel()
         m.readsToken = false
@@ -658,7 +658,7 @@ if let path = value("--transcribe") {
         m.connected = true
         m.diagnose()
         try? await Task.sleep(for: .seconds(1.5))
-        for (i, name) in ["general", "claude", "listening", "safety", "memory", "doctor"].enumerated() {
+        for (i, name) in ["general", "claude", "listening", "safety", "memory", "doctor", "guide"].enumerated() {
             m.tab = i
             try? await Task.sleep(for: .seconds(0.8))
             w.snapshot(to: URL(filePath: dir).appending(path: "\(i + 1)-\(name).png"))

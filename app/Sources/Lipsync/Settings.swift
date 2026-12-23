@@ -372,6 +372,7 @@ struct SettingsView: View {
                 Text("안전과 사생활").tag(3)
                 Text("일과 기억").tag(4)
                 Text("점검").tag(5)
+                Text("안내").tag(6)
             }
             .pickerStyle(.segmented).labelsHidden().padding(10)
             switch model.tab {
@@ -380,15 +381,27 @@ struct SettingsView: View {
             case 2: listening
             case 3: safety
             case 4: memory
+            case 6: guide
             default: doctor
             }
         }
         .frame(width: 720, height: 700)
-        // 듣기와 말하기 탭은 넘긴 말 목록이 길어지면 창보다 커져 아래가 잘린다. 이 탭만 스크롤을 둔다.
-        .scrollDisabled(model.tab != 2)
+        // 듣기와 말하기 탭은 넘긴 말 목록이 길어지면 창보다 커져 아래가 잘린다. 안내 탭은 글이 창보다 길다. 이 두 탭만 스크롤을 둔다.
+        .scrollDisabled(model.tab != 2 && model.tab != 6)
         .tint(accent)
         .sheet(isPresented: $model.loggingIn) { login }
         .sheet(isPresented: Binding(get: { model.listing != nil }, set: { if !$0 { model.listing = nil } })) { listing }
+    }
+
+    /// 안내. 처음 설정의 마지막 단계와 같은 것을 그린다. 글은 Guide 한 곳에 있다.
+    private var guide: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                Text(Guide.title).font(.system(size: 20, weight: .bold))
+                GuideView()
+            }
+            .padding(.horizontal, 24).padding(.top, 10).padding(.bottom, 24)
+        }
     }
 
     private func hint(_ text: String) -> some View {
