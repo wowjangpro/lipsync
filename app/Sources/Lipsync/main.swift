@@ -923,6 +923,10 @@ if let path = value("--transcribe") {
             var hint = LipsHint(read: { saved }, write: { saved = $0 })
             let bubble = HintBubble(panel: panel)
             onPress = { bubble.set(hint.handle(.pressed)) }
+            // 앱과 같은 배선: 자리가 있는지를 실행 시작보다 먼저, 그리고 창이 옮겨질 때마다 넘긴다.
+            bubble.onRoom = { bubble.set(hint.handle(.room(enough: $0))) }
+            bubble.set(hint.handle(.room(enough: bubble.hasRoom)))
+            print("말풍선 폭 \(bubble.frame.width), 자리 \(bubble.hasRoom ? "있음" : "없음")")
             /// 입술과 말풍선이 함께 들어오게 창보다 양옆으로 넓게 찍는다.
             @MainActor func wide(_ name: String) async {
                 try? await Task.sleep(for: .seconds(0.5))
@@ -1611,6 +1615,15 @@ if let path = value("--transcribe") {
         h = run(box)
         check("실행 시작 전의 일 시작은 접지 않음", play(&h, [.task, .launch]), "감춤 뜸")
 
+        box = Box()
+        h = run(box)
+        check("자리가 없으면 안 뜸", play(&h, [.room(enough: false), .launch]), "감춤 감춤")
+        check("자리가 없어 안 띄운 것은 안 셈", kept(box), "눌러 봄 아니오, 뜬 실행 0")
+        check("자리가 생기면 뜸", play(&h, [.room(enough: true)]), "뜸")
+        check("자리가 생겨 뜨면 셈", kept(box), "눌러 봄 아니오, 뜬 실행 1")
+        check("뜬 뒤 자리가 없어지면 감추고, 다시 생기면 뜸", play(&h, [.room(enough: false), .room(enough: true)]), "감춤 뜸")
+        check("자리가 오가도 한 번만 셈", kept(box), "눌러 봄 아니오, 뜬 실행 1")
+
         print("== 자리")
         // 입술 네모와 말풍선 크기는 실제와 비슷한 값. 화면은 메뉴 막대 아래의 쓸 수 있는 네모.
         let screen = CGRect(x: 0, y: 0, width: 1440, height: 875)
@@ -1619,6 +1632,7 @@ if let path = value("--transcribe") {
         func spot(_ name: String, _ l: CGRect, _ size: CGSize, in s: CGRect, left: Bool) {
             let p = LipsHint.place(lips: l, size: size, screen: s)
             let r = CGRect(origin: p.origin, size: size)
+            check("\(name): 자리 있음", LipsHint.fits(lips: l, size: size, screen: s) ? "있음" : "없음", "있음")
             check("\(name): 쪽", p.left ? "왼쪽" : "오른쪽", left ? "왼쪽" : "오른쪽")
             check("\(name): 입술 네모와 안 겹침", r.intersects(l) ? "겹침" : "안 겹침", "안 겹침")
             check("\(name): 입술의 그쪽 옆에 있음", (left ? r.maxX <= l.minX : r.minX >= l.maxX) ? "예" : "아니오", "예")
@@ -1639,6 +1653,20 @@ if let path = value("--transcribe") {
         spot("둘째 모니터 가운데", lips2(midX: second.midX), bubble, in: second, left: false)
         spot("둘째 모니터 오른쪽 끝", lips2(midX: second.maxX - 60), bubble, in: second, left: true)
         spot("둘째 모니터 왼쪽 끝", lips2(midX: second.minX + 60), bubble, in: second, left: false)
+
+        // 좁은 화면: 입술이 가운데면 양쪽에 말풍선 폭과 틈, 끝 여백이 다 남아야 자리가 있다. 폭 250 이면 606 부터다.
+        func room(_ name: String, width: CGFloat, midX: CGFloat? = nil, _ want: Bool) {
+            let s = CGRect(x: 0, y: 0, width: width, height: 875)
+            let x = midX ?? s.midX
+            let l = CGRect(x: x - 41, y: s.maxY - 52, width: 82, height: 51)
+            check(name, LipsHint.fits(lips: l, size: bubble, screen: s) ? "있음" : "없음", want ? "있음" : "없음")
+        }
+        room("폭 606 가운데: 꼭 맞음", width: 606, true)
+        room("폭 605 가운데: 1pt 모자람", width: 605, false)
+        room("폭 600 가운데", width: 600, false)
+        room("폭 600, 입술이 왼쪽 끝으로 비킴", width: 600, midX: 8 + 41 + 12, true)
+        room("폭 600, 입술이 오른쪽 끝으로 비킴", width: 600, midX: 600 - 8 - 41 - 12, true)
+        room("폭 300: 어디에 둬도 없음", width: 300, midX: 8 + 41, false)
 
         // 통과해도 맺음 줄은 찍는다. 묶음 스크립트가 이 줄과 실패 줄만 걸러 본다.
         print("점검 \(checked)개 가운데 실패 \(failed)개")

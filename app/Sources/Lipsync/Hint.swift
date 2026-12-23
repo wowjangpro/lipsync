@@ -22,6 +22,8 @@ struct LipsHint {
         case character(shown: Bool)
         /// 사용자가 입술을 눌렀다.
         case pressed
+        /// 입술 옆에 말풍선을 겹치지 않게 놓을 자리가 있거나 없다.
+        case room(enough: Bool)
         /// 새 일이 시작됐다. 하던 일 도중의 덧말은 넘어오지 않는다.
         case task
     }
@@ -47,6 +49,8 @@ struct LipsHint {
     private var launched = false
     private var onboarding = false
     private var character = true
+    /// 입술 옆에 겹치지 않게 놓을 자리가 있다. 알려 오지 않으면 있는 것으로 본다.
+    private var room = true
     private var mode = PanelModel.Mode.off
     /// 지금 떠 있다.
     private(set) var showing = false
@@ -70,6 +74,7 @@ struct LipsHint {
             // 처음 설정 창이 떠 있는 동안 시켜 본 일은 세지 않는다.
             if launched, !onboarding, Self.resting(mode), m == .working { folded = true }
             mode = m
+        case .room(let enough): room = enough
         case .task:
             // 일을 시작하면 그 실행에서는 접는다. 답을 읽는 중에 시작한 일도 같다.
             // 처음 설정 창이 떠 있는 동안 시켜 본 일은 세지 않는다.
@@ -81,7 +86,7 @@ struct LipsHint {
             }
         }
         let want = launched && !saved.done && !folded && (counted || saved.shows < limit)
-            && !onboarding && character && Self.resting(mode)
+            && !onboarding && character && room && Self.resting(mode)
         // 실행마다 처음 뜰 때 한 번만 센다.
         if want, !counted {
             counted = true
@@ -92,8 +97,14 @@ struct LipsHint {
         return want
     }
 
+    /// 입술의 오른쪽이나 왼쪽에 말풍선을 겹치지 않게 놓을 자리가 있는지.
+    static func fits(lips: CGRect, size: CGSize, screen: CGRect) -> Bool {
+        lips.maxX + gap + size.width <= screen.maxX - edge || lips.minX - gap - size.width >= screen.minX + edge
+    }
+
     /// 말풍선을 둘 자리(AppKit 좌표)와 입술의 어느 쪽인지.
     /// 입술의 오른쪽 옆, 세로는 입술 가운데에 둔다. 오른쪽이 화면 끝에 닿으면 왼쪽으로 넘긴다.
+    /// 어느 쪽에도 자리가 없으면 입술과 겹친다. 그때는 띄우지 않으므로 fits 가 참일 때만 부른다.
     static func place(lips: CGRect, size: CGSize, screen: CGRect) -> (origin: CGPoint, left: Bool) {
         let left = lips.maxX + gap + size.width > screen.maxX - edge
         let x = left ? lips.minX - gap - size.width : lips.maxX + gap
@@ -154,6 +165,8 @@ final class HintBubble {
     private var watches: [NSObjectProtocol] = []
     private var announced = false
     private(set) var isShown = false
+    /// 상태 바가 옮겨지거나 화면이 바뀔 때마다 자리가 있는지를 알린다. 말풍선이 감춰져 있어도 알린다.
+    var onRoom: ((Bool) -> Void)?
 
     init(panel: StatusPanel, text: String = Guide.hint) {
         self.panel = panel
@@ -170,7 +183,12 @@ final class HintBubble {
         // 상태 바가 비키거나 다른 모니터로 가면 다시 놓는다. 화면 끝에서는 반대쪽으로 넘어간다.
         for name in [NSWindow.didMoveNotification, NSWindow.didChangeScreenNotification] {
             watches.append(NotificationCenter.default.addObserver(forName: name, object: panel, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { if self?.isShown == true { self?.place() } }
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    // 자리가 없어 감춘 뒤 입술이 비켜 자리가 생기면 다시 떠야 하므로 감춰져 있어도 알린다.
+                    self.onRoom?(self.hasRoom)
+                    if self.isShown { self.place() }
+                }
             })
         }
     }
@@ -188,10 +206,22 @@ final class HintBubble {
     /// 말풍선 창의 번호. 점검에서 창 목록과 맞대 본다.
     var windowNumber: Int { window.windowNumber }
 
+    /// 입술 가운데가 든 화면의 쓸 수 있는 네모.
+    private func screen(of lips: CGRect) -> CGRect? {
+        let mid = CGPoint(x: lips.midX, y: lips.midY)
+        return (NSScreen.screens.first { $0.frame.contains(mid) } ?? panel.screen ?? NSScreen.screens.first)?.visibleFrame
+    }
+
+    /// 지금 입술 옆에 겹치지 않게 놓을 자리가 있는지. 놓을 때와 같은 화면으로 셈한다. 화면을 모르면 있는 것으로 본다.
+    var hasRoom: Bool {
+        let lips = StatusPanel.lips(in: panel.frame)
+        guard let screen = screen(of: lips) else { return true }
+        return LipsHint.fits(lips: lips, size: frame.size, screen: screen)
+    }
+
     private func place() {
         let lips = StatusPanel.lips(in: panel.frame)
-        let mid = CGPoint(x: lips.midX, y: lips.midY)
-        guard let screen = (NSScreen.screens.first { $0.frame.contains(mid) } ?? panel.screen ?? NSScreen.screens.first)?.visibleFrame else { return }
+        guard let screen = screen(of: lips) else { return }
         let spot = LipsHint.place(lips: lips, size: frame.size, screen: screen)
         if spot.left != left {
             left = spot.left
