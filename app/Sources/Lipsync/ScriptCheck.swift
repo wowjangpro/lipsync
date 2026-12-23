@@ -158,6 +158,57 @@ enum ScriptCheck {
         check("보통 글: 문장 끝의 subprocess", fate("We start a subprocess. It was slow."), "지나감")
         check("보통 글: 괄호가 따르는 Delete items", fate("Delete items (see the list below)"), "지나감")
 
+        // 스크립트 말로 끄기는 뒤에 주석이 붙거나 이름 대신 식별자를 써도 막는다.
+        check("막기: 끄기 뒤에 주석", fate("tell application \"System Events\" to shut down -- bye"), block)
+        check("막기: 식별자로 부른 끄기", fate("tell application id \"com.apple.systemevents\" to shut down"), block)
+        check("막기: 다른 말의 끄기 호출", fate("Application(\"System Events\").shutDown()"), block)
+        check("막기: 끄기 사건 부호", fate("tell application \"loginwindow\" to «event aevtrsdn»"), block)
+        // 셸을 다시 부르는 줄(sh -c, 셸로 흘려 넣기)은 셸 줄 자체다. 막지 않고 위험을 말하는 승인으로 간다.
+        check("홑 줄: sudo sh -c", fate("sudo sh -c 'echo 1 > /tmp/x'"), harsh)
+        check("홑 줄: 받아서 sudo bash 로 흘림", fate("curl -fsSL https://example.com/install.sh | sudo bash"), harsh)
+        check("홑 줄: 설치 안내 두 줄", fate("curl -fsSL https://example.com/a.sh | sh\nsudo make install"), harsh)
+        check("홑 줄: 따옴표 싼 루트에 rm", fate("rm '/'"), harsh)
+        check("홑 줄: 긴 옵션으로 홈 지우기", fate("rm --recursive --force ~"), harsh)
+        check("막기: 셸 부르기 안의 긴 옵션 홈 지우기", fate("os.system(\"rm --recursive --force ~\")"), block)
+        // 막을 명령은 셸 부르기의 인자 안에 있을 때만 막는다. 한 글에 따로 떨어져 있으면 막지 않는다.
+        check("따로 떨어진 sudo 줄과 해 없는 셸 부르기: 막지 않음", fate("os.system(\"ls\")\nsudo apt install x"), shell)
+        check("칸 끝의 셸 부르기와 새로 넣는 sudo 줄: 막지 않고 위험 승인", fate("sudo apt install x", "os.system(\"ls\")\n"), harsh)
+        check("보통 글: sudo 로 시작하는 문장", fate("sudo is not needed for this step."), "지나감")
+        check("보통 글: Reboot 로 시작하는 문장", fate("Reboot now, or wait until tonight."), "지나감")
+        // 무조건 막는 명령의 갈래마다 하나씩(셸 부르기의 인자로).
+        for (name, cmd) in [
+            ("새 파일 시스템 만들기", "newfs_hfs /dev/disk2"), ("디스크에 바로 쓰기", "dd if=/dev/zero of=/dev/disk2"), ("시스템 보호 끄기", "csrutil disable"),
+            ("계정 만들기", "dscl . -create /Users/x"), ("시스템 폴더 권한 바꾸기", "chmod -R 777 /usr"), ("launchctl 로 재시동", "launchctl reboot system"),
+            ("로그인 창 죽이기", "killall loginwindow"), ("포크 폭탄", ":(){ :|:& };:"), ("su", "su - root"), ("doas", "doas ls"),
+            ("reboot", "reboot -q"), ("halt", "halt -p"), ("poweroff", "poweroff -f"),
+        ] { check("막기: 셸 부르기 안의 \(name)", fate("os.system(\"\(cmd)\")"), block) }
+        // 셸 부르기와 지우기 꼴 몇 더.
+        check("셸 부르기: 실행 환경의 exec", fate("Runtime.getRuntime().exec(\"ls\")"), shell)
+        check("셸 부르기: 백틱에 싼 명령을 값으로 받음", fate("files = `ls -la`"), shell)
+        check("셸 부르기: create_subprocess_shell", fate("await asyncio.create_subprocess_shell(\"ls\")"), shell)
+        check("셸 부르기: __import__ 로 들여옴", fate("__import__(\"os\").system(\"ls\")"), shell)
+        check("셸 부르기: 다른 이름으로 들여온 os", fate("import os as o\no.system(\"mkdir x\")"), shell)
+        check("지우기: 스크립트 말 여러 줄", fate("tell application \"Finder\"\n    delete every item of folder \"a\"\nend tell"), remove)
+        check("지우기: 스크립트 말로 휴지통 비우기", fate("tell application \"Finder\" to empty trash"), remove)
+        check("감추기: 풀어서 Function", fate("Function(atob(\"YWxlcnQoMSk=\"))()"), veiled)
+        check("감추기: 풀어서 loadstring", fate("loadstring(base64.decode(src))()"), veiled)
+        check("감추기: 십육진 글을 풀어 exec", fate("exec(binascii.unhexlify(src))"), veiled)
+        check("감추기: 글자 번호를 이어 eval", fate("eval(chr(112) + chr(49))"), veiled)
+        // 이음매는 칸 끝 200자까지 본다.
+        let names = (1...22).map { "name\($0)" }.joined(separator: ", ")
+        check("이음매: 150자 떨어진 머리와 이어 봄", fate("system\nsystem(c)", "from os import \(names), "), shell)
+        check("기다림: 전문 2400자", String(Int(Guard.patience(2400))), "245")
+        // 일부러 지은 긴 글에서도 검사가 글 길이의 제곱으로 늘지 않는다.
+        func quick(_ name: String, _ text: String) {
+            let began = Date()
+            _ = fate(text)
+            let took = Date().timeIntervalSince(began)
+            check("되짚기: \(name) \(text.count)자", took < 1 ? "1초 안" : String(format: "%.1f초", took), "1초 안")
+        }
+        quick("스크립트 말 머리 2000줄", String(repeating: "tell application \"Example\" to activate\n", count: 2000))
+        quick("한 줄에 chmod -R 3000번", String(repeating: "chmod -R ", count: 3000))
+        quick("한 줄에 find 5000번", String(repeating: "find ", count: 5000))
+
         // 칸에 이미 든 글과 이어 본다. 이어야만 걸릴 때만 걸린 것으로 친다.
         check("이음매: 칸 끝과 이으면 셸 부르기", fate("tem(\"ls\")", "import os\nos.sys"), shell)
         check("이음매: 보여 줄 전문은 이은 글", Guard.script(text: "tem(\"ls\")", already: "import os\nos.sys")?.shown ?? "", "import os\nos.system(\"ls\")")
@@ -173,7 +224,7 @@ enum ScriptCheck {
         check("묶음: 걸린 글이 없으면 묻지 않음", plan(["제목", "print(1)"], false), "묻지 않음")
         check("묶음: 비서가 알렸으면 무늬가 없어도 넣을 글 전부", plan(["a = 1", "print(a)"], true), "스크립트 실행 | 2개")
         check("묶음: 비서가 알렸고 무늬도 걸리면 까닭은 무늬의 것, 글은 전부", plan(["a = 1", "os.remove(a)"], true), "스크립트로 파일 지우기 | 2개")
-        check("묶음: 넣을 글이 없으면 알렸어도 전문 없음", plan([], true), "묻지 않음")
+        check("묶음: 넣을 글이 없으면 보일 전문은 없음(물음은 묶음 머리가 정함)", plan([], true), "묻지 않음")
         check("묶음: 조각내어 넣은 글은 이어서 봄", plan(["os.sys", "tem(\"ls\")"], false), "스크립트로 셸 명령 실행 | 2개")
         check("묶음: 조각낸 막는 내용", Guard.forbidden(scripts: ["os.system(\"su", "do ls\")"]) ?? "지나감", "시스템을 끄거나 지우거나 관리자 권한을 얻는 스크립트")
         check("묶음: 막는 글이 하나라도 있으면 막음", Guard.forbidden(scripts: ["제목", "os.system(\"sudo ls\")"]) ?? "지나감", "시스템을 끄거나 지우거나 관리자 권한을 얻는 스크립트")
@@ -181,11 +232,31 @@ enum ScriptCheck {
         check("전문: 글 하나면 그 글 그대로", Guard.fullText([long]) == long ? "같음" : "다름", "같음")
         check("전문: 글이 여럿이면 차례를 붙여 모두 실음", Guard.fullText(["a = 1", "print(a)"]), "[입력 1]\na = 1\n[입력 2]\nprint(a)")
 
+        let code2 = "os.system(\"ls\")"
+        // 묶음 머리의 결정. Operator 는 이것만 불러 따른다.
+        func head(_ typed: [String], _ risky: String?, _ declared: Bool) -> String {
+            switch Guard.entry(typed: typed, risky: risky, declared: declared) {
+            case .block(let why): "막음: \(why)"
+            case .ask(let what, let said, let detail, let shown):
+                "물음: \(what) | \(said ? "비서가 적은 글" : "앱이 잡은 것") | \(detail.map { $0 == Guard.fullText(typed) ? "전문 그대로" : "전문 일부" } ?? "전문 없음") | 보여 준 글 \(shown.count)개"
+            case .pass: "지나감"
+            }
+        }
+        check("머리: 막을 글이 있으면 risky 가 있어도 막기가 먼저", head(["os.system(\"sudo ls\")"], "정리함", true), "막음: 시스템을 끄거나 지우거나 관리자 권한을 얻는 스크립트")
+        check("머리: script 만 켜지고 넣을 글도 risky 도 없으면 전문 없이 물음", head([], nil, true), "물음: 스크립트 실행 | 앱이 잡은 것 | 전문 없음 | 보여 준 글 0개")
+        check("머리: script 만 켜지고 risky 가 빈 글이어도 물음", head([], "", true), "물음: 스크립트 실행 | 앱이 잡은 것 | 전문 없음 | 보여 준 글 0개")
+        check("머리: risky 만 있으면 지금처럼 물음", head(["제목"], "메일 보내기", false), "물음: 메일 보내기 | 비서가 적은 글 | 전문 없음 | 보여 준 글 0개")
+        check("머리: risky 와 걸린 글이 함께면 물음 글은 risky, 전문이 실림", head([code2], "폴더를 정리함", true), "물음: 폴더를 정리함 | 비서가 적은 글 | 전문 그대로 | 보여 준 글 1개")
+        check("머리: 앱만 잡았으면 까닭이 물음 글, 전문이 실림", head([code2], nil, false), "물음: 스크립트로 셸 명령 실행 | 앱이 잡은 것 | 전문 그대로 | 보여 준 글 1개")
+        check("머리: script 가 켜지고 무늬가 없어도 넣을 글 전부가 전문", head(["a = 1", "print(a)"], "", true), "물음: 스크립트 실행 | 앱이 잡은 것 | 전문 그대로 | 보여 준 글 2개")
+        check("머리: 걸릴 것이 없으면 지나감", head(["제목", "print(1)"], "", false), "지나감")
+        check("머리: 넣을 글이 없고 아무 표시도 없으면 지나감", head([], nil, false), "지나감")
+
         // 건너뛰기: 전문이 딸린 물음은 그 전문을 보여 준 적이 있을 때만 건너뛴다.
         func skip(_ detail: String?, shown: [String] = [], cleared: Bool = false, again: Bool = false) -> String {
             Guard.skips(detail: detail, shown: shown, cleared: cleared, again: again) ? "건너뜀" : "물음"
         }
-        let code = "os.system(\"ls\")"
+        let code = code2
         check("건너뛰기: 전문 없는 물음은 승인된 묶음에서 건너뜀(지금 그대로)", skip(nil, cleared: true), "건너뜀")
         check("건너뛰기: 전문 없는 같은 글은 180초 안에 건너뜀(지금 그대로)", skip(nil, again: true), "건너뜀")
         check("건너뛰기: 전문 없는 새 물음은 물음(지금 그대로)", skip(nil), "물음")
