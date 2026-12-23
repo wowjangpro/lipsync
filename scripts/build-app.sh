@@ -7,6 +7,8 @@ root="${0:A:h:h}"
 (cd "$root/brain" && npm ci --silent && npm run --silent check && npm run --silent judge-check && npm run --silent exit-check && npm run --silent stop-check && npm run --silent wire-check)
 # 승인을 기다리는 중의 말을 다루는 규칙(목소리 갈래, 물음 번호, 섞인 덩어리)이 틀어진 채로는 묶음을 만들지 않는다. 소리 파일 없이 값만 넣는 점검이라 마이크도 화면도 쓰지 않는다.
 (cd "$root/app" && swift build -c release && ./.build/release/Lipsync --approve-check | grep -E '^(실패|점검 )')
+# 켜는 법 말풍선이 뜨고 사라지는 조건과 자리 셈이 틀어진 채로도 묶음을 만들지 않는다. 메모리 값만 쓰는 점검이라 화면도 사용자 설정도 건드리지 않는다.
+(cd "$root/app" && ./.build/release/Lipsync --hint-check | grep -E '^(실패|점검 )')
 # 같은 점검을 소리로도 돌린다(섞인 덩어리, 짧은 꼬리, 주인의 두 마디 대답). 소리는 저장소 밖 임시 폴더에 지어 쓰고 지운다. 목소리 구분 모델은 없으면 먼저 내려받는다(처음 묶을 때 네트워크를 씀).
 # 점검이 돌아서 틀리면 멈춘다. 이 맥에 한국어 목소리가 없거나 목소리 구분 모델을 준비하지 못하면(종료 값 3) 소리 점검만 건너뛰고 묶음은 만든다. 건너뛴 사실은 경고로 찍고 맨 끝줄에도 남긴다.
 skipped=""
