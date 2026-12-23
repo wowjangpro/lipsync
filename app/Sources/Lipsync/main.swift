@@ -1642,7 +1642,7 @@ if let path = value("--transcribe") {
         check("자리가 오가도 한 번만 셈", kept(box), "눌러 봄 아니오, 뜬 실행 1")
 
         print("== 자리")
-        // 입술 네모와 말풍선 크기는 실제와 비슷한 값. 화면은 메뉴 막대 아래의 쓸 수 있는 네모.
+        // 입술 네모는 실제와 같은 크기. 말풍선 크기는 본보기 값이다(진짜 창에서 잰 폭은 217). 화면은 메뉴 막대 아래의 쓸 수 있는 네모.
         let screen = CGRect(x: 0, y: 0, width: 1440, height: 875)
         let bubble = CGSize(width: 250, height: 30)
         func lips(midX: CGFloat) -> CGRect { CGRect(x: midX - 41, y: screen.maxY - 52, width: 82, height: 51) }
@@ -1671,8 +1671,9 @@ if let path = value("--transcribe") {
         spot("둘째 모니터 오른쪽 끝", lips2(midX: second.maxX - 60), bubble, in: second, left: true)
         spot("둘째 모니터 왼쪽 끝", lips2(midX: second.minX + 60), bubble, in: second, left: false)
 
-        // 좁은 화면: 입술이 가운데면 양쪽에 말풍선 폭과 틈, 끝 여백이 다 남아야 자리가 있다. 폭 250 이면 606 부터다.
-        func room(_ name: String, width: CGFloat, midX: CGFloat? = nil, _ want: Bool) {
+        // 좁은 화면: 입술이 가운데면 양쪽에 말풍선 폭과 틈, 끝 여백이 다 남아야 자리가 있다. 화면 폭이 말풍선 폭의 두 배에 106 을 더한 것부터다.
+        // 말풍선 폭 250 은 셈을 보려는 본보기 값이고 그때는 606 부터다. 지금 글로 진짜 창에서 잰 폭은 217 이고 그때는 540 부터다. 폭은 글과 글꼴을 따라 달라진다.
+        func room(_ name: String, width: CGFloat, midX: CGFloat? = nil, bubble: CGSize = bubble, _ want: Bool) {
             let s = CGRect(x: 0, y: 0, width: width, height: 875)
             let x = midX ?? s.midX
             let l = CGRect(x: x - 41, y: s.maxY - 52, width: 82, height: 51)
@@ -1684,6 +1685,9 @@ if let path = value("--transcribe") {
         room("폭 600, 입술이 왼쪽 끝으로 비킴", width: 600, midX: 8 + 41 + 12, true)
         room("폭 600, 입술이 오른쪽 끝으로 비킴", width: 600, midX: 600 - 8 - 41 - 12, true)
         room("폭 300: 어디에 둬도 없음", width: 300, midX: 8 + 41, false)
+        let real = CGSize(width: 217, height: 30)
+        room("잰 폭 217: 폭 540 가운데는 꼭 맞음", width: 540, bubble: real, true)
+        room("잰 폭 217: 폭 539 가운데는 1pt 모자람", width: 539, bubble: real, false)
 
         // 통과해도 맺음 줄은 찍는다. 묶음 스크립트가 이 줄과 실패 줄만 걸러 본다.
         print("점검 \(checked)개 가운데 실패 \(failed)개")
