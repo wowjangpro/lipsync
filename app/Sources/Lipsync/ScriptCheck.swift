@@ -122,6 +122,42 @@ enum ScriptCheck {
         let noted = "# reboot the renderer if it hangs\n// halt on error\nprint(\"please reboot later\")  # shutdown is slow\nlog(\"shutdown complete\")\nos.system(\"ls\")"
         check("주석과 문장 속 낱말은 막지 않음", fate(noted), shell)
 
+        // 따옴표에 싸인 낱말 하나는 값일 뿐이다. 해 없는 셸 부르기와 함께 있어도 막지 않고, 혼자서는 묻지도 않는다.
+        check("값으로 쓴 낱말과 셸 부르기: 막지 않음(대입)", fate("mode = \"reboot\"\nos.system(\"ls\")"), shell)
+        check("값으로 쓴 낱말과 셸 부르기: 막지 않음(호출 인자)", fate("log(\"shutdown\")\nsubprocess.run([\"ls\"])"), shell)
+        check("값으로 쓴 낱말과 셸 부르기: 막지 않음(견줌)", fate("if state == 'halt':\n    os.system(\"ls\")"), shell)
+        check("값으로 쓴 낱말만: 지나감", fate("status = \"halt\"\nlog(\"shutdown\")"), "지나감")
+        check("글 속 단추 이름: 지나감", fate("\"Shutdown\" 단추를 누르면 창이 닫힌다."), "지나감")
+        // 셸 부르기의 인자로 바로 든 낱말, 경로가 붙은 명령, 셸 말 뒤의 명령은 막는다.
+        check("막기: 셸 부르기의 인자가 낱말 하나", fate("os.system(\"reboot\")"), block)
+        check("막기: 목록 인자가 경로 붙은 낱말 하나", fate("subprocess.run([\"/sbin/reboot\"])"), block)
+        check("막기: 경로가 붙은 끄기", fate("os.system(\"/sbin/shutdown -h now\")"), block)
+        check("막기: 경로가 붙은 sudo", fate("os.system(\"/usr/bin/sudo ls\")"), block)
+        check("막기: env 뒤의 sudo", fate("os.system(\"env sudo ls\")"), block)
+        check("막기: then 뒤의 sudo", fate("os.system(\"if true; then sudo ls; fi\")"), block)
+        check("막기: 홈 변수 지우기", fate("os.system(\"rm -rf $HOME/\")"), block)
+        check("막기: 역빗금 따옴표 안의 끄기", fate("os.system(\"osascript -e 'tell app \\\"System Events\\\" to shut down'\")"), block)
+        // 셸 줄의 여러 꼴.
+        check("셸 줄: 한글 파일 이름", fate("rm 보고서.txt"), line)
+        check("셸 줄: 따옴표 싼 이름", fate("rm \"my file.txt\""), line)
+        check("셸 줄: then 뒤", fate("if [ -d build ]; then rm -rf build; fi"), line)
+        check("셸 줄: do 뒤", fate("for f in *.tmp; do rm \"$f\"; done"), line)
+        check("셸 줄: 괄호 안", fate("(rm -rf ./build)"), line)
+        check("셸 줄: 경로가 붙은 rm", fate("/bin/rm -rf ./build"), line)
+        check("셸 줄: command 뒤", fate("command rm -rf ./build"), line)
+        check("셸 부르기: 스크립트 말의 do script", fate("tell application \"Example\" to do script \"ls\""), shell)
+        check("셸 부르기: 이름이 붙은 system", fate("Kernel.system(\"ls\")"), shell)
+        check("셸 부르기: 이름이 붙은 popen", fate("IO.popen(\"ls\")"), shell)
+        check("셸 부르기: qx", fate("my $out = qx(ls);"), shell)
+        // 프로그램 자기 기능과 보통 글.
+        check("지나감: 자기 객체에서 떼기", fate("collection.objects.unlink(obj)"), "지나감")
+        check("지나감: 스크립트 말로 자기 항목 지우기", fate("tell application \"Example\" to delete (every file track of playlist \"Old\")"), "지나감")
+        check("지나감: 불러와서 풀기", fate("raw = load(\"scene.bin\")\nname = raw.decode(\"utf-8\")"), "지나감")
+        check("보통 글: 표의 칸", fate("| name | fish |\n| a | sh |"), "지나감")
+        check("보통 글: 괄호 붙은 system", fate("operating system(macOS 15)"), "지나감")
+        check("보통 글: 문장 끝의 subprocess", fate("We start a subprocess. It was slow."), "지나감")
+        check("보통 글: 괄호가 따르는 Delete items", fate("Delete items (see the list below)"), "지나감")
+
         // 칸에 이미 든 글과 이어 본다. 이어야만 걸릴 때만 걸린 것으로 친다.
         check("이음매: 칸 끝과 이으면 셸 부르기", fate("tem(\"ls\")", "import os\nos.sys"), shell)
         check("이음매: 보여 줄 전문은 이은 글", Guard.script(text: "tem(\"ls\")", already: "import os\nos.sys")?.shown ?? "", "import os\nos.system(\"ls\")")
