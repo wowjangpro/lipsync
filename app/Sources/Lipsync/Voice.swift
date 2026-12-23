@@ -40,7 +40,11 @@ final class Voice {
     /// 한 덩어리에서 따로 재는 조각의 수. 넘으면 앞의 것들은 묶어서 한 번에 잰다.
     private static let most = 4
 
-    private var state = (try? JSONDecoder().decode(State.self, from: Data(contentsOf: Voice.file))) ?? State()
+    private var state: State
+    /// reading 이 거짓이면 voice.json 을 읽지 않고 빈 상태로 시작한다(점검 전용, 사용자의 목소리 설정에 닿지 않게).
+    init(reading: Bool = true) {
+        state = reading ? (try? JSONDecoder().decode(State.self, from: Data(contentsOf: Voice.file))) ?? State() : State()
+    }
     private var diarizer: DiarizerManager?
     /// 방금 들은 말이 속한 목소리.
     private var pending: Int?
@@ -63,6 +67,8 @@ final class Voice {
     private typealias Aside = (long: [[Float]], lead: (print: [Float], seconds: Double), short: [[Float]])
     /// 방금 들은 말에 짧은 조각이 끼어 있었으면 그 조각들. 쉬는 중의 말에서만 있다.
     private var heardAside: Aside?
+    /// 점검 손잡이(checkHeard)만 세운다. 모델 없이 승인 확인 자리를 돌게 한다. 제품 길에서는 늘 거짓이다.
+    private var pretendModel = false
     /// 방금 verdict 가 짧은 조각을 재느라 특징을 뽑은 횟수와 든 시간(점검용).
     private(set) var verdictTally: (parts: Int, ms: Double) = (0, 0)
     /// 짧은 말로 시작된 일에서, 일을 시작한 목소리의 약한 특징과 그것에 쓰는 한계. 긴 말은 씨앗과 가까울 때만 기준이 된다. 파일로 남기지 않는다.
@@ -506,7 +512,7 @@ final class Voice {
     /// 그때 heardPrint 는 기준 목소리 조각이나 덩어리 전체의 특징이라, 그것만 견주면 옆 사람의 대답이 붙은 말도 기준과 가깝게 나온다. 기준과 멀게 나온 말은 그대로 other 다.
     /// pieces 가 거짓이면 조각 확인(heardUnconfirmed)을 보지 않는다. 점검이 이 확인 전의 답과 견주는 데만 쓴다.
     func lastSpeaker(pieces: Bool = true) -> Speaker {
-        guard state.mode != "off", diarizer != nil, let print = heardPrint, let base = answerBase else { return .unsure }
+        guard state.mode != "off", diarizer != nil || pretendModel, let print = heardPrint, let base = answerBase else { return .unsure }
         return Self.heardSpeaker(base: base, print: print, mixed: heardMixed, unconfirmed: pieces && heardUnconfirmed)
     }
 
@@ -780,6 +786,20 @@ extension Voice {
     /// 분석 도구의 "지금 방식" 이 재는 문의 한계(미리 가리기의 주인 갈래도 같은 값).
     static var benchLimit: Float { gate }
     static var benchShortest: Double { shortest }
+
+    /// 점검 전용(--approve-check). 주인이 정해진 상태와 방금 들은 말의 특징(합성)을 넣고 모델이 있는 것으로 친다. 그 뒤 lastSpeaker() 를 부르면 승인 확인 자리를 그대로 탄다.
+    /// pieces 를 주면 승인을 기다리는 중에 들린 조각들로 보고 confirm 과 같은 차례(confirmable, measure)로 잰다(조각마다 2초). 제품 길은 이것을 부르지 않는다.
+    func checkHeard(owner: [Float], heard: [Float], pieces: [[Float]] = []) {
+        pretendModel = true
+        state.mode = "locked"
+        state.owner = owner
+        heardPrint = heard
+        heardMixed = false
+        heardUnconfirmed = false
+        if pieces.count > 1, let base = Self.confirmable(base: answerBase, print: heardPrint, mixed: heardMixed) {
+            heardUnconfirmed = Self.measure(base: base, lengths: pieces.map { _ in 2 }) { pieces[$0] }.doubted
+        }
+    }
 
     /// 자리마다 한계를 거리 값만으로 본다(--self-check, 모델 없이). 문과 미리 가리기의 주인 갈래만 0.51 이고 나머지는 0.45 그대로인지.
     static func limitCheck() -> (count: Int, failed: [String]) {
