@@ -31,8 +31,9 @@ struct LipsHint {
     static let gap: CGFloat = 4
     /// 화면 끝에서 띄우는 폭.
     static let edge: CGFloat = 8
-    /// 알약이 입술 쪽으로 올라와 붙는 높이. 말풍선은 이만큼 위에서 끝난다.
-    static let tuck: CGFloat = 12
+    /// 말풍선의 아래 끝이 입술 그림의 아래 끝보다 이만큼은 위에 있게 한다. 알약이 입술 바로 밑까지 올라와 붙기 때문이다.
+    /// 입술 그림의 세로 가운데에 놓은 한 줄 말풍선은 이 한계에 걸리지 않는다.
+    static let tuck: CGFloat = 4
 
     private let limit: Int
     private let write: (Saved) -> Void

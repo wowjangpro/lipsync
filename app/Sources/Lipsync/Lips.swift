@@ -152,6 +152,8 @@ struct PhotoLips: View, Animatable {
     /// 빛이 퍼질 자리. 그림판을 입술보다 이만큼 넓게 잡고 빛을 그 안에 그린다.
     /// 빛을 그림판 밖에 덧붙이면(.shadow) 움직이기 시작할 때 그림판 크기의 네모로 잘린다.
     static let margin: CGFloat = 18
+    /// 틀에서 남는 세로 가운데 입술 위에 두는 몫. 나머지는 아래에 둔다.
+    static let rest: CGFloat = 0.80
 
     var body: some View {
         Canvas { whole, full in
@@ -162,7 +164,7 @@ struct PhotoLips: View, Animatable {
             let o = min(max(open, 0), 1)
             // 벌어질 자리를 위아래에 남기고 그린다.
             let h = size.width * Self.aspect
-            let top = (size.height - h) * 0.80
+            let top = (size.height - h) * Self.rest
             let box = CGRect(x: 0, y: top, width: size.width, height: h)
             let cut = top + h * Self.seam
             let strips = max(16, Int(size.width / 1.5))
