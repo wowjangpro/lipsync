@@ -895,6 +895,14 @@ if let path = value("--transcribe") {
                     $0.activityDelay = .zero; $0.doing = "plan"
                 }
             }
+            HStack(alignment: .top, spacing: 10) {
+                panel { $0.mode = .listening; $0.hearing = true; $0.todos = [("받은 편지함을 계속 지켜보기", "keep", "")]; $0.awaitingNext = true }
+                panel {
+                    $0.mode = .listening; $0.hearing = true; $0.todos = [("받은 편지함을 계속 지켜보기", "keep", "")]; $0.awaitingNext = true
+                    $0.activityDelay = .zero; $0.doing = "plan"
+                }
+                Color.clear.frame(width: 400, height: 250)
+            }
         }
         .padding(20)
         .background(LinearGradient(colors: [Color(red: 0.16, green: 0.45, blue: 0.62), Color(red: 0.86, green: 0.84, blue: 0.80)], startPoint: .top, endPoint: .bottom))

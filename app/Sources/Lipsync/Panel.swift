@@ -29,6 +29,9 @@ final class PanelModel: ObservableObject {
         "plan": "계획 중",
         "wrap": "정리 중", "handoff": "정리 중",
     ]
+    /// 계속하는 일의 다음 차례를 시키려고 앱이 시간을 재고 있다. 두뇌가 아니라 앱의 시계에서 나오는 사실이다.
+    @Published var awaitingNext = false
+    nonisolated static let awaitingNextWord = "다음 차례 기다리는 중"
     /// 활동이 이만큼 이어져야 보인다. 조작 사이의 아주 짧은 틈에 깜박이지 않게 한다. 그림 점검에서는 0 으로 둔다.
     var activityDelay = Duration.milliseconds(500)
     private var activityTimer: Task<Void, Never>?
@@ -133,6 +136,10 @@ struct PanelView: View {
     private var paused: Bool { model.todos.contains { $0.state == "paused" } }
     /// 하는 일 글 뒤에 지금 활동을 곁들인다. 알약은 머리부터 잘리므로 꼬리의 낱말은 늘 보인다.
     private func withActivity(_ what: String) -> String { model.activity.isEmpty ? what : "\(what) · \(model.activity)" }
+    /// 계속하는 일의 차례 사이: 두뇌가 알려 온 활동이 있으면 그것을, 없고 앱이 다음 차례까지 시간을 재는 중이면 그 사실을 곁들인다.
+    private func betweenTurns(_ what: String) -> String {
+        model.activity.isEmpty && model.awaitingNext ? "\(what) · \(PanelModel.awaitingNextWord)" : withActivity(what)
+    }
     /// 입술 그림을 읽어 주는 글. 일하는 중에 알약에 활동이 곁들여 보일 때에는 그 낱말을 붙인다.
     private var spoken: String {
         model.mode == .working && !model.waiting && took == nil && passing == nil && !model.activity.isEmpty ? "\(status), \(model.activity)" : status
@@ -143,7 +150,7 @@ struct PanelView: View {
         case .off: paused ? "멈춰 둔 일이 있어요" : nil
         // 듣기만 하고 있을 때는 알약을 감춘다. 입술의 색으로 켜져 있음을 안다.
         // 계속하는 일의 차례 사이에 뒤에서 도는 활동은 그 일 글 뒤에 곁들인다. 계속하는 일이 없으면(일이 다 끝난 뒤) 보이지 않는다.
-        case .listening: live ?? (model.waiting ? model.step : nil) ?? (model.todos.first { $0.state == "keep" }?.what).map(withActivity) ?? (paused ? "멈춰 둔 일이 있어요" : nil)
+        case .listening: live ?? (model.waiting ? model.step : nil) ?? (model.todos.first { $0.state == "keep" }?.what).map(betweenTurns) ?? (paused ? "멈춰 둔 일이 있어요" : nil)
         case .speaking: status
         // 기다리는 중이라는 것은 잠깐 보였다 사라지지 않고 기다리는 내내 보인다.
         // 일하는 중에는 하는 일을 계속 보여 준다. 들리는 말은 색으로만 알리고, 받아들인 말만 잠깐 적는다.
