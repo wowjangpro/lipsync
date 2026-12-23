@@ -191,7 +191,11 @@ enum ScriptCheck {
         check("막기: 들여온 이름의 호출 안 sudo", fate("import os as o\nprint(\"hi\")\no.system(\"sudo ls\")"), block)
         // 셸 부르기와 지우기 꼴 몇 더.
         check("셸 부르기: 실행 환경의 exec", fate("Runtime.getRuntime().exec(\"ls\")"), shell)
-        check("셸 부르기: 백틱에 싼 명령을 값으로 받음", fate("files = `ls -la`"), shell)
+        // 등호 뒤에 백틱 글을 담는 것은 보통 글 담기와 꼴이 같아 보지 않는다. 한 줄 전체가 백틱인 것만 본다.
+        check("지나감: 백틱 글을 값으로 담음", fate("files = `ls -la`"), "지나감")
+        check("지나감: 백틱 글에 값을 끼워 담음", fate("const msg = `hello ${name}`"), "지나감")
+        check("지나감: 백틱 글을 속성에 담음", fate("label.text = `Total: ${count}`;"), "지나감")
+        check("셸 부르기: 한 줄 전체가 백틱", fate("`ls -la`"), shell)
         check("셸 부르기: create_subprocess_shell", fate("await asyncio.create_subprocess_shell(\"ls\")"), shell)
         check("셸 부르기: __import__ 로 들여옴", fate("__import__(\"os\").system(\"ls\")"), shell)
         check("셸 부르기: 다른 이름으로 들여온 os", fate("import os as o\no.system(\"mkdir x\")"), shell)
