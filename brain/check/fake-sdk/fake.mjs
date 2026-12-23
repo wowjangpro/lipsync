@@ -75,9 +75,11 @@ export function fakeQuery({ prompt, options }) {
   /** 도구 호출 덩이가 써지는 흐름 사건. 부분 메시지가 켜져 있을 때만 낸다. slow 면 시작과 끝 사이를 쉰다. half 면 시작만 낸다. */
   async function* writing(name, server = 'mac', slow = false, half = false) {
     if (!partial) return
-    const index = ++blocks
+    // 진짜 SDK 에서 도구 호출 하나만 든 메시지의 덩이 번호는 0 이었다(real-bench 로 본 꼴: mcp__mac__learn, 덩이 0).
+    const index = 0
+    blocks++
     const event = (e) => ({ type: 'stream_event', event: e, parent_tool_use_id: null })
-    yield event({ type: 'content_block_start', index, content_block: { type: 'tool_use', id: `tool-${index}`, name: `mcp__${server}__${name}`, input: {} } })
+    yield event({ type: 'content_block_start', index, content_block: { type: 'tool_use', id: `tool-${blocks}`, name: `mcp__${server}__${name}`, input: {} } })
     if (half) return
     if (slow) await sleep(300)
     yield event({ type: 'content_block_stop', index })

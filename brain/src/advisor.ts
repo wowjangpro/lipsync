@@ -1,5 +1,6 @@
 import { createSdkMcpServer, query, tool, type Options, type Query, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
 import { z } from 'zod'
+import * as activity from './activity.ts'
 import type { Who } from './activity.ts'
 import * as notes from './notes.ts'
 import { ADVISOR_PROMPT } from './prompt.ts'
@@ -137,6 +138,8 @@ export interface RoleOptions {
   eager?: boolean
   /** 이 역할의 웹 조사를 누구 것으로 알릴지. 비우면 감독. */
   who?: Who
+  /** 이어 쓰는 대화에서 부분 메시지를 받아, 기록 도구를 쓰는 동안을 알린다. 한 번 묻고 닫는 대화에는 켜지 않는다. */
+  partial?: boolean
 }
 
 export function role(name: string, systemPrompt: string, servers: () => Record<string, ReturnType<typeof createSdkMcpServer>>, allowed: string[], opts: RoleOptions = {}) {
@@ -164,16 +167,21 @@ const options = (): Options => ({
 function open(): Talk {
   const mine: Talk = { inbox: new Inbox(), asks: 0, waiting: null }
   talk = mine
-  const session = query({ prompt: mine.inbox, options: options() })
+  const who = opts.who ?? 'advisor'
+  const session = query({ prompt: mine.inbox, options: { ...options(), ...(opts.partial && { includePartialMessages: true }) } })
   void (async () => {
     let said: string[] = []
     try {
       for await (const m of session) {
-        if (m.type === 'assistant') {
+        if (m.type === 'stream_event') {
+          // 버려진 옛 대화가 늦게 낸 사건과 하위 호출의 사건으로는 열지 않는다.
+          if (opts.partial && talk === mine && m.parent_tool_use_id === null) activity.streamed(who, m.event as activity.StreamEvent)
+        } else if (m.type === 'assistant') {
           if (m.error) console.error(`${name} 오류: ${m.error}`)
           else for (const b of m.message.content) if (b.type === 'text' && b.text.trim()) said.push(b.text.trim())
         } else if (m.type === 'result') {
           // 조사하는 동안 흘린 말이 아니라 마지막에 한 말이 답이다.
+          if (opts.partial) activity.recordsClosed(who)
           mine.waiting?.(said.at(-1) ?? '')
           mine.waiting = null
           said = []
@@ -296,7 +304,7 @@ function once(content: Block[], limitSec: number): { answer: Promise<string>; dr
 return { ask, warm, once }
 }
 
-const advisor = role('감독', ADVISOR_PROMPT, () => ({ eyes: makeEyes() }), ['mcp__eyes'])
+const advisor = role('감독', ADVISOR_PROMPT, () => ({ eyes: makeEyes() }), ['mcp__eyes'], { partial: true })
 export const ask = advisor.ask
 export const warm = advisor.warm
 

@@ -1360,10 +1360,9 @@ await part('기록: 부분 메시지는 비서·감독·계획 담당의 이어 
 })
 
 await part('활동 장부(두뇌를 띄우지 않음): record', async () => {
-  const path = '../src/activity.ts'
-  const a = await import(path)
+  const a = await import('../src/activity.ts')
   const lines: { what: string; who?: string }[] = []
-  a.sendWith((m: { t: string; what: string; who?: string }) => { if (m.t === 'doing') lines.push(m) })
+  a.sendWith((m) => { if (m.t === 'doing') lines.push(m) })
   const after = (run: () => void) => {
     const from = lines.length
     run()
