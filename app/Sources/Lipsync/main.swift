@@ -1439,10 +1439,11 @@ if let path = value("--transcribe") {
         print("\(ok ? "통과" : "실패") | \(name) | 기대 \(want) | 나온 것 \(got)")
     }
     let dir = FileManager.default.temporaryDirectory.appending(path: "lipsync-sound-check-\(UUID().uuidString)")
-    /// 낮은 음 하나를 그 꼴의 WAV 로 쓰고 점검의 읽기로 읽은 표본 수를 돌려준다.
-    func read(_ name: String, rate: Double, float: Bool, count: Int) -> Int? {
+    /// 낮은 음 하나를 그 꼴의 WAV 로 쓰고 점검의 읽기로 읽은 표본을 돌려준다.
+    /// pair 가 참이면 두 채널로 쓰되 음은 첫 채널에만 담고 둘째 채널은 비운다.
+    func sound(_ name: String, rate: Double, float: Bool, count: Int, pair: Bool = false) -> [Float]? {
         let url = dir.appending(path: name)
-        let settings: [String: Any] = [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: rate, AVNumberOfChannelsKey: 1,
+        let settings: [String: Any] = [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: rate, AVNumberOfChannelsKey: pair ? 2 : 1,
                                        AVLinearPCMBitDepthKey: float ? 32 : 16, AVLinearPCMIsFloatKey: float, AVLinearPCMIsBigEndianKey: false,
                                        AVLinearPCMIsNonInterleaved: false]
         do {
@@ -1451,15 +1452,17 @@ if let path = value("--transcribe") {
                 let f = try AVAudioFile(forWriting: url, settings: settings, commonFormat: .pcmFormatFloat32, interleaved: false)
                 guard let b = AVAudioPCMBuffer(pcmFormat: f.processingFormat, frameCapacity: AVAudioFrameCount(count)), let to = b.floatChannelData else { return nil }
                 b.frameLength = AVAudioFrameCount(count)
+                if pair { for i in 0..<count { to[1][i] = 0 } }
                 for i in 0..<count { to[0][i] = 0.2 * sin(Float(i) * 2 * .pi * 220 / Float(rate)) }
                 try f.write(from: b)
             }
-            return try CheckSound.samples(url.path).count
+            return try CheckSound.samples(url.path)
         } catch {
             print("소리를 쓰거나 읽지 못함: \(error.localizedDescription)")
             return nil
         }
     }
+    func read(_ name: String, rate: Double, float: Bool, count: Int) -> Int? { sound(name, rate: rate, float: float, count: count)?.count }
     do {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     } catch {
@@ -1477,6 +1480,13 @@ if let path = value("--transcribe") {
     // 1024 의 배수가 아닌 긴 길이. 잘림과 변환이 함께 돈다.
     let long = read("f48.wav", rate: 48000, float: true, count: 180126)
     check("48kHz 32비트 Float 180126 표본", long.map { abs($0 - 60042) <= 1 } ?? false, "60042 에서 1 안쪽", long.map(String.init) ?? "못 읽음")
+    print("== 두 채널: 길이와 뒤 덩이의 소리")
+    // 한 채널로 바꾸는 변환은 첫 채널만 쓴다(둘째 채널에만 담은 음은 0 으로 나왔다). 그래서 둘째 채널을 옮기는지는 읽은 값으로 가릴 수 없다.
+    // 길이가 맞는지, 그리고 뒤 절반에 소리가 있어 여러 덩이가 제자리에 이어 붙는지를 본다.
+    let two = sound("f16-2.wav", rate: 16000, float: true, count: 60042, pair: true)
+    check("두 채널 60042 표본", two?.count == 60042, "60042", two.map { String($0.count) } ?? "못 읽음")
+    let loud = two.map { $0.suffix($0.count / 2).map(abs).max() ?? 0 } ?? 0
+    check("두 채널의 뒤 절반에 소리가 있음", loud > 0.05, "0.05 넘음", String(format: "%.3f", loud))
     print("== 앞 판의 목소리 기록이 남았는지")
     check("빈 폴더", !Voice.kept(in: dir), "없음", Voice.kept(in: dir) ? "있음" : "없음")
     FileManager.default.createFile(atPath: dir.appending(path: "voice.json").path, contents: Data("{}".utf8))
@@ -1673,9 +1683,10 @@ if let path = value("--transcribe") {
 
         // 좁은 화면: 입술이 가운데면 양쪽에 말풍선 폭과 틈, 끝 여백이 다 남아야 자리가 있다. 화면 폭이 말풍선 폭의 두 배에 106 을 더한 것부터다.
         // 말풍선 폭 250 은 셈을 보려는 본보기 값이고 그때는 606 부터다. 지금 글로 진짜 창에서 잰 폭은 217 이고 그때는 540 부터다. 폭은 글과 글꼴을 따라 달라진다.
-        func room(_ name: String, width: CGFloat, midX: CGFloat? = nil, bubble: CGSize = bubble, _ want: Bool) {
-            let s = CGRect(x: 0, y: 0, width: width, height: 875)
-            let x = midX ?? s.midX
+        /// midX 는 화면 왼쪽 끝에서 잰 입술 가운데. origin 은 화면 왼쪽 끝의 자리(둘째 모니터는 0 이 아니다).
+        func room(_ name: String, width: CGFloat, origin: CGFloat = 0, midX: CGFloat? = nil, bubble: CGSize = bubble, _ want: Bool) {
+            let s = CGRect(x: origin, y: 0, width: width, height: 875)
+            let x = midX.map { s.minX + $0 } ?? s.midX
             let l = CGRect(x: x - 41, y: s.maxY - 52, width: 82, height: 51)
             check(name, LipsHint.fits(lips: l, size: bubble, screen: s) ? "있음" : "없음", want ? "있음" : "없음")
         }
@@ -1685,6 +1696,12 @@ if let path = value("--transcribe") {
         room("폭 600, 입술이 왼쪽 끝으로 비킴", width: 600, midX: 8 + 41 + 12, true)
         room("폭 600, 입술이 오른쪽 끝으로 비킴", width: 600, midX: 600 - 8 - 41 - 12, true)
         room("폭 300: 어디에 둬도 없음", width: 300, midX: 8 + 41, false)
+        // 원점이 0 이 아닌 좁은 화면. 화면의 끝 자리 대신 폭을 쓰거나 왼쪽 끝을 빼먹은 셈을 잡는다.
+        room("오른쪽 모니터(원점 1440) 폭 600, 입술이 왼쪽 끝: 오른쪽에 자리", width: 600, origin: 1440, midX: 8 + 41 + 12, true)
+        room("오른쪽 모니터(원점 1440) 폭 300: 어디에 둬도 없음", width: 300, origin: 1440, midX: 300 - 8 - 41, false)
+        room("왼쪽 모니터(원점 -600) 폭 600, 입술이 오른쪽 끝: 왼쪽에 자리", width: 600, origin: -600, midX: 600 - 8 - 41 - 12, true)
+        room("왼쪽 모니터(원점 -300) 폭 300: 어디에 둬도 없음", width: 300, origin: -300, midX: 8 + 41, false)
+        room("오른쪽 모니터(원점 1440) 폭 605 가운데: 1pt 모자람", width: 605, origin: 1440, false)
         let real = CGSize(width: 217, height: 30)
         room("잰 폭 217: 폭 540 가운데는 꼭 맞음", width: 540, bubble: real, true)
         room("잰 폭 217: 폭 539 가운데는 1pt 모자람", width: 539, bubble: real, false)
