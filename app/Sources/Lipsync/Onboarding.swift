@@ -5,7 +5,7 @@ import SwiftUI
 /// 처음 설정의 상태. 첫 명령이 성공할 때까지 꼭 필요한 것만 다룬다.
 @MainActor
 final class OnboardingModel: ObservableObject {
-    enum Step: Int, CaseIterable { case welcome, connect, permissions, tryIt, tips }
+    enum Step: Int, CaseIterable { case welcome, connect, permissions, tryIt, guide }
     enum Link { case waiting, running, connected, failed(String) }
     enum Permission: String, CaseIterable, Identifiable {
         case touch = "손쉬운 사용", screen = "화면 및 시스템 오디오 녹음", mic = "마이크"
@@ -14,7 +14,7 @@ final class OnboardingModel: ObservableObject {
             switch self {
             case .touch: "마우스와 키보드를 대신 움직이고, 화면의 단추와 글자를 읽는 데 씁니다."
             case .screen: "지금 화면이 어떤 모습인지 보는 데 씁니다. 켠 뒤에는 앱을 한 번 다시 시작해야 합니다."
-            case .mic: "말로 시키는 일을 알아듣는 데 씁니다. 소리는 이 맥 안에서 글로 바뀝니다."
+            case .mic: Guide.micWhy
             }
         }
         var pane: String {
@@ -119,7 +119,7 @@ struct OnboardingView: View {
                 case .connect: connect
                 case .permissions: permissions
                 case .tryIt: tryIt
-                case .tips: tips
+                case .guide: guide
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -129,7 +129,7 @@ struct OnboardingView: View {
                 if model.step != .welcome { Button("이전") { model.back() } }
                 Spacer()
                 if let skip { Button(skip) { model.next() }.buttonStyle(.link) }
-                Button(model.step == .tips ? "시작하기" : "다음") { model.next() }
+                Button(model.step == .guide ? "시작하기" : "다음") { model.next() }
                     .buttonStyle(.borderedProminent).tint(accent).disabled(!ready).keyboardShortcut(.defaultAction)
             }
             .padding(.horizontal, 28).padding(.vertical, 14)
@@ -187,7 +187,7 @@ struct OnboardingView: View {
             row("mouth", "말로 시킵니다", "한국어로 말하면 화면을 보고 마우스와 키보드를 대신 움직입니다. 처음 보는 프로그램은 사용법을 찾아 익힙니다.")
             row("eye", "화면을 봅니다", "일하는 동안의 화면 그림과 글자가 Claude 로 전송됩니다. 보이고 싶지 않은 창은 \"이 창은 보지 마\"라고 하면 가립니다.")
             row("hand.raised", "위험한 일은 먼저 묻습니다", "보내기, 지우기, 결제처럼 되돌릴 수 없는 일은 승인을 받은 뒤에만 합니다.")
-            row("lock", "기록은 이 맥에만 둡니다", "익힌 사용법, 작업 기록, 목소리의 특징은 이 맥 밖으로 나가지 않습니다.")
+            row("lock", Guide.recordsHead, Guide.recordsBody)
         }
     }
 
@@ -273,19 +273,18 @@ struct OnboardingView: View {
                 }
             }
             .font(.system(size: 13)).padding(.top, 16)
-            Text("화면 위 가운데에 입술 캐릭터가 떠 있습니다. 들은 말과 지금 하는 일이 그 아래에 보입니다.")
+            Text(Guide.lips)
                 .font(.system(size: 12)).foregroundStyle(.secondary).padding(.top, 10)
         }
     }
 
-    private var tips: some View {
+    /// 마지막 단계는 안내 페이지다. 설정 창의 안내 칸과 같은 것을 그린다.
+    private var guide: some View {
         VStack(alignment: .leading, spacing: 0) {
-            title("알아 두면 좋은 것", "나머지는 쓰면서 말로 물어보면 됩니다.")
-            row("stop.circle", "멈추기", "\"멈춰\", \"잠깐만\"이라고 말하거나 Esc 를 두 번 누릅니다. \"계속해\"라고 하면 멈춘 자리에서 이어 갑니다.")
-            row("person.wave.2", "내 목소리를 익힙니다", "일을 스무 번쯤 시키면 그 목소리를 주인으로 정하고, 그 뒤로는 다른 사람의 말에 반응하지 않습니다. 정해질 때 알려 드립니다.")
-            row("cursorarrow.rays", "자리를 뺏지 않습니다", "직접 마우스나 키보드를 쓰면 비서는 기다립니다.")
-            row("clock", "때를 정해 시킬 수 있습니다", "\"10분 뒤에\", \"매일 오전 10시에\"처럼 말하면 그때 합니다.")
-            row("keyboard", "듣기 켜고 끄기", "\(Prefs.hotKeyLabel) 를 누르거나 메뉴 막대의 아이콘에서 바꿉니다.")
+            title(Guide.title, Guide.revisit)
+            ScrollView {
+                GuideView().padding(.trailing, 14).padding(.bottom, 14)
+            }
         }
     }
 }

@@ -618,6 +618,8 @@ if let path = value("--transcribe") {
         m.autostart = true
         m.onToken = { token in print("토큰을 읽음: 길이 \(token.count), 앞머리 \(token.prefix(13))"); return true }
         let w = OnboardingWindow(model: m)
+        // --dark 를 주면 어두운 모양으로, 아니면 밝은 모양으로 찍는다. 시스템 설정은 건드리지 않는다.
+        w.appearance = NSAppearance(named: arguments.contains("--dark") ? .darkAqua : .aqua)
         // 가려진 창은 터미널이 그리기를 쉰다. 찍는 동안에는 맨 앞에 둔다.
         w.level = .floating
         w.orderFrontRegardless()
@@ -639,6 +641,8 @@ if let path = value("--transcribe") {
         m.readsToken = false
         let all = ["low", "medium", "high", "xhigh", "max"]
         let w = SettingsWindow(model: m)
+        // --dark 를 주면 어두운 모양으로, 아니면 밝은 모양으로 찍는다. 시스템 설정은 건드리지 않는다.
+        w.appearance = NSAppearance(named: arguments.contains("--dark") ? .darkAqua : .aqua)
         m.onReload = {
             m.choices = [.init(value: "claude-opus-5-5", name: "Default (recommended)", about: "Opus 5.5 · For complex work and everyday tasks", efforts: all),
                          .init(value: "claude-opus-5-5", name: "Opus 5.5", about: "For complex work and everyday tasks", efforts: all),
@@ -795,6 +799,30 @@ if let path = value("--transcribe") {
         }
         .padding(40).background(Color(red: 0.10, green: 0.09, blue: 0.14))
         let r = ImageRenderer(content: row)
+        r.scale = 2
+        if let tiff = r.nsImage?.tiffRepresentation, let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
+            try? png.write(to: URL(filePath: path))
+        }
+    }
+    exit(0)
+} else if let path = value("--guide-shot") {
+    // 안내 페이지를 밝은 모양과 어두운 모양으로 나란히 그린다. 창을 띄우지 않고 글의 줄바꿈과 길이를 본다.
+    // 윗줄은 설정 창의 안쪽 폭, 아랫줄은 처음 설정 창의 안쪽 폭이다.
+    MainActor.assumeIsolated {
+        @MainActor func page(_ width: CGFloat, dark: Bool) -> some View {
+            GuideView().frame(width: width).padding(20)
+                .background(dark ? Color(red: 0.13, green: 0.13, blue: 0.14) : Color(red: 0.94, green: 0.94, blue: 0.95))
+                .environment(\.colorScheme, dark ? .dark : .light)
+        }
+        for width in [GuideView.settingsWidth, GuideView.onboardingWidth] {
+            let h = NSHostingView(rootView: GuideView().frame(width: width)).fittingSize.height
+            print("폭 \(Int(width)): 높이 \(Int(h))")
+        }
+        let sheet = VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .top, spacing: 0) { page(GuideView.settingsWidth, dark: false); page(GuideView.settingsWidth, dark: true) }
+            HStack(alignment: .top, spacing: 0) { page(GuideView.onboardingWidth, dark: false); page(GuideView.onboardingWidth, dark: true) }
+        }
+        let r = ImageRenderer(content: sheet)
         r.scale = 2
         if let tiff = r.nsImage?.tiffRepresentation, let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
             try? png.write(to: URL(filePath: path))
