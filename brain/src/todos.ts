@@ -121,7 +121,7 @@ export function reopenBlock(id: number): string | null {
   if (!t || !bound(t) || t.voiceLast?.fact !== 'other') return null
   const last = t.voiceLast
   console.error(`정지 뒤 다시 열기 막음: [${t.id}] 기준 ${t.voiceBase}, 마지막 분명한 목소리 다름 "${last.text}"`)
-  return `[${t.id}] '${t.what}' 은 다시 열지 않았다: 멈춘 뒤 마지막으로 분명히 들린 목소리("${last.text}", ${ago(last.at)} 전)가 그 일의 기준 목소리(그 일을 시킨 목소리, 주인이 정해졌으면 주인 목소리)와 달랐다. 이 일은 멈춤 그대로다. 같은 목소리로 다시 말하거나 글 칸으로 시키면 열린다.`
+  return `[${t.id}] '${t.what}' 은 다시 열지 않았다: 멈춘 뒤 마지막으로 분명히 들린 목소리("${last.text}", ${ago(last.at)} 전)가 그 일의 기준 목소리(그 일을 시킨 목소리, 주인이 정해졌으면 주인 목소리)와 달랐다. 이 일은 멈춤 그대로다. 목소리는 1초쯤 넘게 이어진 말에서만 잴 수 있어, 그보다 짧은 말과 여러 목소리가 섞인 덩어리는 이 판정을 바꾸지 않는다. 그 일의 기준 목소리로 1초쯤 넘게 말한 말이 들리거나, 글 칸이나 알약의 이어 하기 단추로 넣은 말이 오면 열린다.`
 }
 
 /**

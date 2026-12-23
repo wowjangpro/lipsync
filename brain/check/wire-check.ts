@@ -874,7 +874,7 @@ await part('정지 뒤 마지막 분명한 목소리가 다름이면 keep 번호
   check('목소리 사실은 기록에만 남고 비서 본문에는 싣지 않음', b.errors.some((l) => l.startsWith('정지 뒤 목소리 사실:')) && !b.roleTexts('assistant').some((t) => t.includes('(목소리:')))
   await b.say('어 그래. ⟦keep {"id":1}⟧', MIC({ 1: 'unsure' }))
   const text = b.toolText('keep')
-  check('keep 번호의 다시 열기가 막히고 그 까닭(마지막 분명한 목소리)이 돌아옴', text.includes(NOTOPEN) && text.includes('"빨리 잡아."') && text.includes('같은 목소리로 다시 말하거나 글 칸으로 시키면 열린다'), text)
+  check('keep 번호의 다시 열기가 막히고 그 까닭(마지막 분명한 목소리)이 돌아옴', text.includes(NOTOPEN) && text.includes('"빨리 잡아."') && text.includes('그보다 짧은 말과 여러 목소리가 섞인 덩어리는 이 판정을 바꾸지 않는다') && text.includes('글 칸이나 알약의 이어 하기 단추로 넣은 말이 오면 열린다'), text)
   check('막았으면 이어받기를 부르지 않음', !b.errors.some((l) => l.startsWith('번호로 다시 연 계속하는 일 1')))
   const list = await listOf(b)
   check('막힌 일은 멈춤 그대로', list.includes('[1] 멈춤'), list)
@@ -935,6 +935,54 @@ await part('정지 뒤 목소리로 막지 않는 것', async () => {
   check('번호 없는 새 keep 은 막지 않음(새 계속하는 일이 목록에 섬)', fresh.includes('멈출 때까지 계속하는 중: 시험으로 꾸민 새 일 하기') && !b.toolText('keep').includes(NOTOPEN), fresh)
   await b.say('끝났어 ⟦todo {"items":[{"id":1,"state":"done"}]}⟧', MIC({ 1: 'other' }))
   check('멈춘 일을 완료로 적는 것은 막지 않음', b.toolText('todo').includes('[1] 완료'), b.toolText('todo'))
+})
+
+// 리뷰(d27a9aa) 6절의 덧 판: 비서가 todo 로 멈추거나 취소한 일, 기준 없는 정지.
+await part('비서가 todo 로 멈추거나 취소한 일도 그때 사용자 말의 기준으로 묶이고, 기준 없는 정지에 앞 기준이 남지 않음', async () => {
+  const p = await brain('리뷰비서멈춤')
+  await p.say(`일 해 줘 ${KEEP('시험으로 꾸민 일 하기')}`, MIC({}, 1))
+  await p.say('그만해 ⟦todo {"items":[{"id":1,"state":"paused"}]}⟧', { halted: true, extra: { heard: { 1: 'unsure' }, base: 1 } })
+  await p.say('빨리 잡아.', MIC({ 1: 'other' }))
+  await p.say('어 그래. ⟦keep {"id":1}⟧', MIC({ 1: 'unsure' }))
+  check('멈춤 낱말 뒤 비서가 todo paused 로 멈춘 일도 막힘', p.toolText('keep').includes(NOTOPEN), p.toolText('keep'))
+  p.stop()
+  const c = await brain('리뷰취소')
+  await c.say(`일 해 줘 ${KEEP('시험으로 꾸민 일 하기')}`, MIC({}, 1))
+  await c.say('그거 취소해 ⟦todo {"items":[{"id":1,"state":"cancelled"}]}⟧', MIC({ 1: 'known' }, 1))
+  await c.say('빨리 잡아.', MIC({ 1: 'other' }))
+  await c.say('어 그래. ⟦todo {"items":[{"id":1,"state":"now"}]}⟧', MIC({ 1: 'unsure' }))
+  check('취소된 일을 todo now 로 살리는 것도 막힘', c.toolText('todo').includes(NOTOPEN), c.toolText('todo'))
+  c.stop()
+  const s = await brain('리뷰낡은기준')
+  await s.say(`일 해 줘 ${KEEP('시험으로 꾸민 일 하기')}`, MIC({}, 1))
+  s.write({ t: 'interrupt', base: 1 })
+  await s.sleep(200)
+  await s.say('글로 시킨 일 ⟦todo {"items":[{"what":"시험으로 글로 시킨 일","state":"now"}]}⟧', TYPED())
+  s.write({ t: 'interrupt' })
+  await s.sleep(200)
+  await s.say('빨리 잡아.', MIC({ 1: 'other' }))
+  await s.say('⟦todo {"items":[{"id":2,"state":"now"}]}⟧', MIC({ 1: 'unsure' }))
+  check('기준 번호 없이 멈춘 글 칸 일은 앞 일의 기준에 묶이지 않아 열림', !s.toolText('todo').includes(NOTOPEN), s.toolText('todo'))
+})
+
+
+await part('멈춤 대기 사이에 들어온 다른 목소리 말의 사실도 남음, 막기는 끝내기 물음보다 먼저', async () => {
+  // 정지 단추로 묶인 일 [1] 이 있는 채, 다른 일을 하는 차례 중 멈춤 낱말 → 그 차례가 끝나기를 기다리는 사이 다른 목소리 말.
+  const b = await boundBrain('멈춤대기')
+  await b.say('메모 써 줘 ⟦글대기⟧', { ...MIC({ 1: 'unsure' }, 1), hold: true })
+  b.write({ t: 'user', text: '그만', screen, fromApp: false, halted: true, heard: { 1: 'unsure' }, base: 1 })
+  b.write({ t: 'user', text: '빨리 잡아.', screen, fromApp: false, heard: { 1: 'other' }, base: 1 })
+  await b.until('멈춤 대기가 끝남', () => b.out().some((m) => m.t === 'halted'))
+  await b.sleep(500)
+  await b.say('어 그래. ⟦keep {"id":1}⟧', MIC({ 1: 'unsure' }))
+  check('멈춤 대기로 미룬 다른 목소리 말의 다름이 적혀 짧은 말로 열리지 않음', b.toolText('keep').includes(NOTOPEN), b.toolText('keep'))
+  b.stop()
+  // 계속하는 일 [2] 가 도는 중에, 그 일을 끝내며 다름이 적힌 멈춘 일 [1] 을 살리는 todo.
+  const c = await boundBrain('물음앞')
+  await c.say('빨리 잡아.', MIC({ 1: 'other' }))
+  await c.say(`새 일 ${KEEP('시험으로 꾸민 둘째 일 하기')}`, MIC({ 1: 'other' }, 1))
+  await c.say('⟦todo {"items":[{"id":2,"state":"done"},{"id":1,"state":"now"}]}⟧', MIC({ 1: 'unsure' }, 1))
+  check('막기를 끝내기 물음보다 먼저 봄(물음 없이 막힘)', c.toolText('todo').includes(NOTOPEN) && asks(c).length === 0, `물음 ${asks(c).length}번, ${c.toolText('todo').slice(0, 120)}`)
 })
 
 await part('허락된 다시 열기 뒤 묶음이 풀리고 다시 멈추면 새 기준으로, 이미 묶인 일은 다시 멈춰도 앞 묶음 그대로', async () => {
