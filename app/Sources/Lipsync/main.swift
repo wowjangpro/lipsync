@@ -31,20 +31,6 @@ if let path = value("--transcribe") {
 } else if arguments.first == "--voice-check", arguments.count >= 5 {
     // 점검: 앞의 소리 파일 세 개로 목소리를 등록하고, 나머지 파일이 주인 목소리로 들리는지와 가리는 데 걸린 시간을 적는다.
     Task { @MainActor in
-        func samples(_ path: String) throws -> [Float] {
-            let f = try AVAudioFile(forReading: URL(filePath: path))
-            let to = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false)!
-            guard let src = AVAudioPCMBuffer(pcmFormat: f.processingFormat, frameCapacity: AVAudioFrameCount(f.length)),
-                  let dst = AVAudioPCMBuffer(pcmFormat: to, frameCapacity: AVAudioFrameCount(Double(f.length) * 16000 / f.processingFormat.sampleRate) + 1024),
-                  let conv = AVAudioConverter(from: f.processingFormat, to: to) else { return [] }
-            try f.read(into: src)
-            var fed = false
-            conv.convert(to: dst, error: nil) { _, status in
-                if fed { status.pointee = .endOfStream; return nil }
-                fed = true; status.pointee = .haveData; return src
-            }
-            return Array(UnsafeBufferPointer(start: dst.floatChannelData![0], count: Int(dst.frameLength)))
-        }
         let voice = Voice()
         voice.onLog = { print("  \($0)") }
         voice.start()
@@ -54,11 +40,11 @@ if let path = value("--transcribe") {
         voice.enroll(true)
         do {
             for f in files.prefix(3) {
-                let done = voice.enroll(try samples(f))
+                let done = voice.enroll(try CheckSound.samples(f))
                 print("등록 \(URL(filePath: f).lastPathComponent): 끝남 \(done), 받은 문장 \(voice.summary.enrolled.map(String.init) ?? "-"), 안내 '\(voice.summary.enrollNote)', 상태 \(voice.summary.mode)")
             }
             for f in files.dropFirst(3) {
-                let all = try samples(f)
+                let all = try CheckSound.samples(f)
                 // 말이 시작되고 1.5초까지만 들은 것으로 미리 가린다.
                 let head = Array(all.prefix(24000))
                 let t = Date()
@@ -102,20 +88,6 @@ if let path = value("--transcribe") {
             // 주지 않으면 사용자의 목소리 설정을 덮어쓴다.
             print("LIPSYNC_GUIDES 로 시험용 폴더를 줘야 함"); exit(1)
         }
-        func samples(_ path: String) throws -> [Float] {
-            let f = try AVAudioFile(forReading: URL(filePath: path))
-            let to = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false)!
-            guard let src = AVAudioPCMBuffer(pcmFormat: f.processingFormat, frameCapacity: AVAudioFrameCount(f.length)),
-                  let dst = AVAudioPCMBuffer(pcmFormat: to, frameCapacity: AVAudioFrameCount(Double(f.length) * 16000 / f.processingFormat.sampleRate) + 1024),
-                  let conv = AVAudioConverter(from: f.processingFormat, to: to) else { return [] }
-            try f.read(into: src)
-            var fed = false
-            conv.convert(to: dst, error: nil) { _, status in
-                if fed { status.pointee = .endOfStream; return nil }
-                fed = true; status.pointee = .haveData; return src
-            }
-            return Array(UnsafeBufferPointer(start: dst.floatChannelData![0], count: Int(dst.frameLength)))
-        }
         let state = arguments[1]
         let rest = Array(arguments.dropFirst(2))
         let split = rest.firstIndex(of: "--") ?? rest.count
@@ -134,12 +106,12 @@ if let path = value("--transcribe") {
             case "locked":
                 guard refs.count >= 3 else { print("locked 는 기준 파일 셋이 필요함"); exit(1) }
                 voice.enroll(true)
-                for f in refs.prefix(3) { _ = voice.enroll(try samples(f)) }
+                for f in refs.prefix(3) { _ = voice.enroll(try CheckSound.samples(f)) }
                 guard voice.summary.mode == "locked" else { print("등록 실패: \(voice.summary.enrollNote)"); exit(1) }
             case "boss":
                 guard let f = refs.first else { print("boss 는 기준 파일 하나가 필요함"); exit(1) }
                 // 쉬는 중의 말로 넣고 받아들여졌다고 알려 일을 시킨 목소리를 세운다.
-                let ok = voice.accepts(try samples(f), text: "시험")
+                let ok = voice.accepts(try CheckSound.samples(f), text: "시험")
                 uid += 1
                 voice.mark(uid)
                 voice.verdict(uid, heeded: true)
@@ -213,7 +185,7 @@ if let path = value("--transcribe") {
                 // 시험 파일 옆에 "파일.cuts"(줄마다 "시작초|글")가 있으면 받아쓰기 대신 그 경계로 조각을 지어 파일 전체를 한 마디로 넣는다.
                 // 받아쓰기가 만들어 주지 않는 조각 꼴을 점검하려는 것이다. 제품 경로는 이 길을 쓰지 않는다.
                 if let cuts = try? String(contentsOfFile: path + ".cuts", encoding: .utf8) {
-                    let clip = try samples(path)
+                    let clip = try CheckSound.samples(path)
                     let marks = cuts.split(separator: "\n").compactMap { line -> (Int, String)? in
                         let f = line.split(separator: "|", maxSplits: 1)
                         guard f.count == 2, let at = Double(f[0].trimmingCharacters(in: .whitespaces)) else { return nil }
@@ -232,7 +204,7 @@ if let path = value("--transcribe") {
         // 일을 시킨 목소리가 누구인지를 기준 파일과의 거리로 보인다.
         if state != "locked" {
             for f in refs {
-                let d = (try? samples(f)).flatMap { voice.bossDistance($0) }
+                let d = (try? CheckSound.samples(f)).flatMap { voice.bossDistance($0) }
                 print("일을 시킨 목소리와 \(URL(filePath: f).lastPathComponent) 의 거리: \(d.map { String(format: "%.2f", $0) } ?? "기준 없음")")
             }
         }
@@ -431,27 +403,13 @@ if let path = value("--transcribe") {
                 print("LIPSYNC_GUIDES 에 시험용 빈 폴더를 주어야 소리 파일을 넣는다")
                 exit(2)
             }
-            func samples(_ path: String) throws -> [Float] {
-                let f = try AVAudioFile(forReading: URL(filePath: path))
-                let to = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false)!
-                guard let src = AVAudioPCMBuffer(pcmFormat: f.processingFormat, frameCapacity: AVAudioFrameCount(f.length)),
-                      let dst = AVAudioPCMBuffer(pcmFormat: to, frameCapacity: AVAudioFrameCount(Double(f.length) * 16000 / f.processingFormat.sampleRate) + 1024),
-                      let conv = AVAudioConverter(from: f.processingFormat, to: to) else { return [] }
-                try f.read(into: src)
-                var fed = false
-                conv.convert(to: dst, error: nil) { _, status in
-                    if fed { status.pointee = .endOfStream; return nil }
-                    fed = true; status.pointee = .haveData; return src
-                }
-                return Array(UnsafeBufferPointer(start: dst.floatChannelData![0], count: Int(dst.frameLength)))
-            }
             let voice = Voice()
             voice.onLog = { print("  \($0)") }
             voice.start()
             for _ in 0..<600 where !voice.summary.ready { try? await Task.sleep(for: .milliseconds(100)) }
             guard voice.summary.ready else { print("목소리 구분 모델 준비 안 됨"); exit(1) }
             do {
-                let base = try files.prefix(3).map { (URL(filePath: $0).lastPathComponent, try samples($0)) }
+                let base = try files.prefix(3).map { (URL(filePath: $0).lastPathComponent, try CheckSound.samples($0)) }
                 let rest: [(name: String, want: Voice.Speaker?, mixed: Bool, clip: [Float], pieces: [Ears.Piece], heard: String?)] = try files.dropFirst(3).map { arg in
                     let want: Voice.Speaker? = arg.hasPrefix("known:") ? .known : arg.hasPrefix("other:") ? .other : arg.hasPrefix("unsure:") ? .unsure : nil
                     let mixed = arg.hasPrefix("mixed:")
@@ -463,7 +421,7 @@ if let path = value("--transcribe") {
                         var clip: [Float] = [], starts: [Int] = []
                         for (i, part) in parts.enumerated() {
                             if i > 0 { clip += Array(repeating: 0, count: 6400) }
-                            let piece = try samples(part)
+                            let piece = try CheckSound.samples(part)
                             guard !piece.isEmpty else { throw CocoaError(.fileReadCorruptFile, userInfo: [NSFilePathErrorKey: part]) }
                             starts.append(clip.count)
                             clip += piece
@@ -472,7 +430,7 @@ if let path = value("--transcribe") {
                         let pieces = parts.indices.map { Ears.Piece(text: URL(filePath: parts[$0]).deletingPathExtension().lastPathComponent, from: starts[$0], to: $0 + 1 < starts.count ? starts[$0 + 1] : clip.count) }
                         return (parts.map { URL(filePath: $0).deletingPathExtension().lastPathComponent }.joined(separator: "+") + "(조각 \(pieces.count))", want, mixed, clip, pieces, nil)
                     }
-                    let clip = try samples(path)
+                    let clip = try CheckSound.samples(path)
                     // 받아쓰기 대신 주어진 경계로 조각을 짓는다. --mix-check 와 같은 꼴이다.
                     var pieces: [Ears.Piece] = []
                     if let cuts = try? String(contentsOfFile: path + ".cuts", encoding: .utf8) {
@@ -1442,6 +1400,7 @@ if let path = value("--transcribe") {
     check("값이 빠진 그림 옵션", ["--guide-shot"], "--guide-shot")
     check("첫 자리가 아닌 점검 옵션", ["x", "--hint-check"], "--hint-check")
     check("--self-check 만", ["--self-check"], "--self-check")
+    check("첫 자리가 아닌 --sound-check", ["--approve", "--sound-check"], "--sound-check")
     check("값 없는 --do", ["--do"], "--do")
     check("값 없는 --stop-after", ["--approve", "--stop-after"], "--stop-after")
     check("값 없는 --do-audio", ["--do-audio"], "--do-audio")
@@ -1451,6 +1410,58 @@ if let path = value("--transcribe") {
     check("시스템 인자와 아는 옵션이 섞임", ["-NSQuitAlwaysKeepsWindows", "NO", "--do", "메모 열어 줘", "-AppleLocale", "ko_KR"], nil)
     check("시스템 인자 뒤의 오타는 막음", ["-AppleLanguages", "(ko)", "--bogus"], "--bogus")
     check("값 없는 시스템 인자 뒤의 오타도 막음", ["-psn_0_123456", "--bogus"], "--bogus")
+    // 통과해도 맺음 줄은 찍는다. 묶음 스크립트가 이 줄과 실패 줄만 걸러 본다.
+    print("점검 \(checked)개 가운데 실패 \(failed)개")
+    exit(failed == 0 ? 0 : 1)
+} else if arguments.first == "--sound-check" {
+    // 점검: 점검 옵션이 소리 파일을 끝까지 읽는지 본다. 소리는 임시 폴더에 지어 쓰고 지운다. 마이크도 화면도 쓰지 않는다.
+    var failed = 0, checked = 0
+    func check(_ name: String, _ ok: Bool, _ want: String, _ got: String) {
+        checked += 1
+        if !ok { failed += 1 }
+        print("\(ok ? "통과" : "실패") | \(name) | 기대 \(want) | 나온 것 \(got)")
+    }
+    let dir = FileManager.default.temporaryDirectory.appending(path: "lipsync-sound-check-\(UUID().uuidString)")
+    /// 낮은 음 하나를 그 꼴의 WAV 로 쓰고 점검의 읽기로 읽은 표본 수를 돌려준다.
+    func read(_ name: String, rate: Double, float: Bool, count: Int) -> Int? {
+        let url = dir.appending(path: name)
+        let settings: [String: Any] = [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: rate, AVNumberOfChannelsKey: 1,
+                                       AVLinearPCMBitDepthKey: float ? 32 : 16, AVLinearPCMIsFloatKey: float, AVLinearPCMIsBigEndianKey: false,
+                                       AVLinearPCMIsNonInterleaved: false]
+        do {
+            // 쓰는 쪽은 블록을 나가며 닫힌다. 닫힌 뒤에 읽는다.
+            do {
+                let f = try AVAudioFile(forWriting: url, settings: settings, commonFormat: .pcmFormatFloat32, interleaved: false)
+                guard let b = AVAudioPCMBuffer(pcmFormat: f.processingFormat, frameCapacity: AVAudioFrameCount(count)), let to = b.floatChannelData else { return nil }
+                b.frameLength = AVAudioFrameCount(count)
+                for i in 0..<count { to[0][i] = 0.2 * sin(Float(i) * 2 * .pi * 220 / Float(rate)) }
+                try f.write(from: b)
+            }
+            return try CheckSound.samples(url.path).count
+        } catch {
+            print("소리를 쓰거나 읽지 못함: \(error.localizedDescription)")
+            return nil
+        }
+    }
+    do {
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    } catch {
+        print("임시 폴더를 만들지 못함: \(error.localizedDescription)"); exit(1)
+    }
+    print("== 16kHz 32비트 Float: 쓴 만큼 읽힘")
+    for n in [12085, 12800, 24486, 60042] {
+        let got = read("f16-\(n).wav", rate: 16000, float: true, count: n)
+        check("\(n) 표본", got == n, "\(n)", got.map(String.init) ?? "못 읽음")
+        if n == 24486 { check("\(n) 표본은 1.5초 이상", (got ?? 0) >= 24000, "24000 이상", got.map(String.init) ?? "못 읽음") }
+    }
+    print("== 표본 속도가 다른 파일: 16kHz 로 바꾼 길이")
+    let short = read("i48.wav", rate: 48000, float: false, count: 48000)
+    check("48kHz 16비트 1초", short.map { abs($0 - 16000) <= 1 } ?? false, "16000 에서 1 안쪽", short.map(String.init) ?? "못 읽음")
+    // 1024 의 배수가 아닌 긴 길이. 잘림과 변환이 함께 돈다.
+    let long = read("f48.wav", rate: 48000, float: true, count: 180126)
+    check("48kHz 32비트 Float 180126 표본", long.map { abs($0 - 60042) <= 1 } ?? false, "60042 에서 1 안쪽", long.map(String.init) ?? "못 읽음")
+    try? FileManager.default.removeItem(at: dir)
+    check("임시 폴더를 지움", !FileManager.default.fileExists(atPath: dir.path), "없음", FileManager.default.fileExists(atPath: dir.path) ? "남음" : "없음")
     // 통과해도 맺음 줄은 찍는다. 묶음 스크립트가 이 줄과 실패 줄만 걸러 본다.
     print("점검 \(checked)개 가운데 실패 \(failed)개")
     exit(failed == 0 ? 0 : 1)
