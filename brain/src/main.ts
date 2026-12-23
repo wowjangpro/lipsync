@@ -229,6 +229,8 @@ function open() {
       systemPrompt: SYSTEM_PROMPT,
       tools: ['WebSearch', 'WebFetch'],
       hooks: { ...webHooks('assistant'), Stop: [work.finish] },
+      // 도구 호출이 써지기 시작하는 때를 알려고 부분 메시지를 받는다. 완성된 메시지는 지금처럼 따로 온다.
+      includePartialMessages: true,
       mcpServers: { mac: makeMacServer() },
       strictMcpConfig: true,
       allowedTools: ['mcp__mac', 'WebSearch', 'WebFetch'],
@@ -251,10 +253,22 @@ function say(raw: string) {
   send({ t: 'say', text })
 }
 
+/** 이번 차례에 흘러든 부분 메시지 사건의 수. 기록에만 남긴다. */
+let streamed = 0
+/** 점검용: 켜면 도구 호출 덩이가 써지기 시작할 때마다 그 이름과 번호를 기록에 적는다. */
+const STREAM_LOG = !!process.env.LIPSYNC_STREAM_LOG
+
 async function read(current: Query) {
   try {
     for await (const m of current) {
-      if (m.type === 'system' && m.subtype === 'init') {
+      if (m.type === 'stream_event') {
+        streamed++
+        // 대화를 바꾼 뒤 옛 대화가 늦게 낸 사건과 하위 호출의 사건으로는 열지 않는다.
+        if (current !== session || m.parent_tool_use_id !== null) continue
+        const e = m.event as activity.StreamEvent
+        if (STREAM_LOG && e.type === 'content_block_start' && e.content_block?.type === 'tool_use') console.error(`쓰기 시작: 비서 ${e.content_block.name} (덩이 ${e.index})`)
+        activity.streamed('assistant', e)
+      } else if (m.type === 'system' && m.subtype === 'init') {
         brake.turnStarted()
         activity.turnOpened()
         const tools = m.tools.filter((t) => t.startsWith('mcp__mac')).length
@@ -307,7 +321,8 @@ async function read(current: Query) {
         // 이 차례에 묶인 활동(판정, 상담, 인수인계 등)은 끝 신호가 늦더라도 여기서 지운다.
         activity.turnClosed()
         // 차례에 걸린 시간의 사실을 기록에 남긴다. 전체에서 모델을 부른 시간을 빼면 배선과 CLI 가 쓴 시간이다.
-        if (typeof m.duration_ms === 'number') console.error(`차례 시간: 전체 ${m.duration_ms}ms, API ${m.duration_api_ms}ms`)
+        if (typeof m.duration_ms === 'number') console.error(`차례 시간: 전체 ${m.duration_ms}ms, API ${m.duration_api_ms}ms, 흐름 사건 ${streamed}줄`)
+        streamed = 0
         // 단추로 끊긴 차례였는지는 여기서 꺼내 곧바로 내린다. 아래에서 답을 내보내기 전에 일찍 빠지는 갈래(인수인계, 멈춤 대기)가 있어, 답 곁에서 내리면 표시가 남아 다음 진짜 답이 버려진다.
         // 감독이 남긴 바로잡은 답과 확인 못함도 같은 까닭으로 여기서 꺼낸다. 남으면 다음 차례가 판정 없이 끝날 때 그 답에 묻어 나간다.
         const cut = cutByButton

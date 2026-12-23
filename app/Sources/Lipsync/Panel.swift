@@ -26,6 +26,7 @@ final class PanelModel: ObservableObject {
         "review": "검토 중", "permit": "검토 중",
         "think": "생각 중", "consult": "생각 중", "aim": "생각 중",
         "search": "조사 중",
+        "record": "기록 중",
         "plan": "계획 중",
         "wrap": "정리 중", "handoff": "정리 중",
     ]
