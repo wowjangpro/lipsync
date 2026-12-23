@@ -364,6 +364,13 @@ final class StatusPanel: NSPanel {
         return CGRect(x: frame.midX - c.width / 2, y: frame.maxY - c.height, width: c.width, height: c.height)
     }
 
+    /// 창의 네모가 frame 일 때 입술 그림이 차지하는 네모(AppKit 좌표). 창의 위 가운데에 있고, 알약이 뜨든 말든 같다.
+    /// PanelView 의 위 여백과 Avatar 의 크기·여백을 그대로 옮긴 값이다.
+    static func lips(in frame: CGRect) -> CGRect {
+        let w: CGFloat = 66 + 16, h = 4 + 66 * PhotoLips.aspect * 1.32
+        return CGRect(x: frame.midX - w / 2, y: frame.maxY - 4 - h, width: w, height: h)
+    }
+
     init(model: PanelModel, wave: Wave) {
         self.model = model
         super.init(contentRect: .init(origin: .zero, size: Self.size), styleMask: [.borderless, .nonactivatingPanel],

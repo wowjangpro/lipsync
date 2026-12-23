@@ -1,4 +1,5 @@
-import Foundation
+import AppKit
+import SwiftUI
 
 /// 입술 옆에 띄우는 "누르면 켜지고 꺼진다" 말풍선의 조건. 사건을 받아 지금 보일지 말지를 정한다.
 /// 화면도 저장소도 모르고 값만 다룬다. 저장은 받은 함수 둘로만 한다.
@@ -92,5 +93,123 @@ struct LipsHint {
         // 아래는 알약의 자리라 넘지 않고, 위는 화면 밖으로 나가지 않는다.
         let y = min(max(lips.midY - size.height / 2, lips.minY + tuck), min(lips.maxY, screen.maxY) - size.height)
         return (CGPoint(x: max(x, screen.minX + edge), y: y), left)
+    }
+}
+
+/// 말풍선의 테두리. 둥근 네모에 입술 쪽으로 작은 꼬리가 달린다.
+struct HintShape: Shape {
+    /// 말풍선이 입술의 왼쪽에 있다. 꼬리는 오른쪽에 달린다.
+    var left = false
+    static let tail: CGFloat = 6
+
+    func path(in r: CGRect) -> Path {
+        let body = CGRect(x: left ? r.minX : r.minX + Self.tail, y: r.minY, width: r.width - Self.tail, height: r.height)
+        let tip = left ? r.maxX : r.minX, base = left ? body.maxX : body.minX
+        var tail = Path()
+        tail.move(to: CGPoint(x: base, y: r.midY - 5))
+        tail.addLine(to: CGPoint(x: tip, y: r.midY))
+        tail.addLine(to: CGPoint(x: base, y: r.midY + 5))
+        tail.closeSubpath()
+        return Path(roundedRect: body, cornerRadius: min(body.height / 2, 12)).union(tail)
+    }
+}
+
+/// 입술 옆 말풍선의 그림. 알약과 같은 결로 둔다: 검은 반투명 바탕에 흰 글자, 늘 어두운 모양.
+struct HintView: View {
+    let text: String
+    var left = false
+    /// 말풍선 둘레에 비워 두는 폭. 그림자가 이 안에서 다 사라진다.
+    static let margin: CGFloat = 10
+
+    var body: some View {
+        Text(text).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(.white).lineLimit(1).fixedSize()
+            .padding(.vertical, 6)
+            .padding(.leading, left ? 12 : 12 + HintShape.tail).padding(.trailing, left ? 12 + HintShape.tail : 12)
+            .background(.black.opacity(PillLook.alpha), in: HintShape(left: left))
+            .background { if PillLook.blur { BehindBlur().clipShape(HintShape(left: left)) } }
+            .overlay(HintShape(left: left).stroke(.white.opacity(0.12)))
+            .shadow(color: .black.opacity(0.35), radius: 4, y: 1)
+            .padding(Self.margin)
+            .fixedSize()
+            .environment(\.colorScheme, .dark)
+            .accessibilityHidden(true)
+    }
+}
+
+/// 입술 옆에 띄우는 말풍선 창. 마우스를 받지 않아 입술도 그 밑의 창도 그대로 눌린다.
+/// 상태 바의 자식 창으로 붙어 상태 바가 옮겨지거나 숨겨지면 함께 간다. 뜨고 사라지는 때는 LipsHint 가 정한다.
+@MainActor
+final class HintBubble {
+    private let window: NSWindow
+    private let panel: StatusPanel
+    private let text: String
+    private var left = false
+    private var watches: [NSObjectProtocol] = []
+    private var announced = false
+    private(set) var isShown = false
+
+    init(panel: StatusPanel, text: String = Guide.hint) {
+        self.panel = panel
+        self.text = text
+        window = NSWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
+        window.level = panel.level
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.hasShadow = false
+        window.ignoresMouseEvents = true
+        window.isReleasedWhenClosed = false
+        window.collectionBehavior = panel.collectionBehavior
+        fill()
+        // 상태 바가 비키거나 다른 모니터로 가면 다시 놓는다. 화면 끝에서는 반대쪽으로 넘어간다.
+        for name in [NSWindow.didMoveNotification, NSWindow.didChangeScreenNotification] {
+            watches.append(NotificationCenter.default.addObserver(forName: name, object: panel, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { if self?.isShown == true { self?.place() } }
+            })
+        }
+    }
+
+    private func fill() {
+        let host = NSHostingView(rootView: HintView(text: text, left: left))
+        window.contentView = host
+        window.setContentSize(host.fittingSize)
+    }
+
+    /// 눈에 보이는 말풍선의 네모(AppKit 좌표). 창은 그림자 여백만큼 더 크다.
+    var frame: CGRect { window.frame.insetBy(dx: HintView.margin, dy: HintView.margin) }
+    /// 입술의 왼쪽에 놓였는지.
+    var isLeft: Bool { left }
+    /// 말풍선 창의 번호. 점검에서 창 목록과 맞대 본다.
+    var windowNumber: Int { window.windowNumber }
+
+    private func place() {
+        let lips = StatusPanel.lips(in: panel.frame)
+        let mid = CGPoint(x: lips.midX, y: lips.midY)
+        guard let screen = (NSScreen.screens.first { $0.frame.contains(mid) } ?? panel.screen ?? NSScreen.screens.first)?.visibleFrame else { return }
+        let spot = LipsHint.place(lips: lips, size: frame.size, screen: screen)
+        if spot.left != left {
+            left = spot.left
+            fill()
+        }
+        let origin = CGPoint(x: spot.origin.x - HintView.margin, y: spot.origin.y - HintView.margin)
+        if window.frame.origin != origin { window.setFrameOrigin(origin) }
+    }
+
+    /// 보이거나 감춘다. 감출 때는 상태 바에서 뗀 뒤 감춘다. 자식 창인 채로 감추면 상태 바의 차례까지 건드릴 수 있다.
+    func set(_ shown: Bool) {
+        guard shown != isShown else { return }
+        isShown = shown
+        if shown {
+            place()
+            panel.addChildWindow(window, ordered: .above)
+            // 화면을 읽어 주는 기능을 쓰는 사람에게는 같은 글을 한 번 읽어 준다.
+            if !announced {
+                announced = true
+                NSAccessibility.post(element: panel, notification: .announcementRequested,
+                                     userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
+            }
+        } else {
+            panel.removeChildWindow(window)
+            window.orderOut(nil)
+        }
     }
 }

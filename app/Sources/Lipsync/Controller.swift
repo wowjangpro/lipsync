@@ -38,6 +38,14 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private lazy var ring = PointerRing()
     private lazy var note = Note()
     private lazy var bubble = Answer()
+    /// 입술 옆의 켜는 법 말풍선. 뜨고 사라지는 때는 hint 가 정하고, 창은 그 답대로 붙이고 뗀다. 점검 실행에서는 둘 다 만들지 않는다.
+    private var hint: LipsHint?
+    private var hintBubble: HintBubble?
+    private var modeWatch: AnyCancellable?
+    private func tell(_ event: LipsHint.Event) {
+        guard let shown = hint?.handle(event) else { return }
+        hintBubble?.set(shown)
+    }
     /// 이번 일에서 비서가 마지막으로 누른 자리. 답을 그 근처에 띄운다.
     private var lastPoint: (at: CGPoint, when: Date)?
     private var placing: Task<Void, Never>?
@@ -153,6 +161,12 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             startBrain(token: nil)
             return
         }
+        // 켜는 법 말풍선. 창은 화면을 보기 시작하기 전에 만들어 둔다. 진짜 설정에 적는 곳은 여기 하나뿐이다.
+        let kept = UserDefaults.standard
+        hintBubble = HintBubble(panel: panel)
+        hint = LipsHint(read: { .init(done: kept.bool(forKey: "hintDone"), shows: kept.integer(forKey: "hintShows")) },
+                        write: { kept.set($0.done, forKey: "hintDone"); kept.set($0.shows, forKey: "hintShows") })
+        modeWatch = model.$mode.removeDuplicates().sink { [weak self] m in self?.tell(.mode(m)) }
         buildMenus()
         registerHotKey()
         watchEscape()
@@ -160,6 +174,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let token { startBrain(token: token) }
         // 처음이거나 연결이 없으면 처음 설정을 연다. 권한도 거기서 하나씩 안내한다.
         if token == nil || !UserDefaults.standard.bool(forKey: "onboarded") { showOnboarding() } else { askPermissions() }
+        // 처음 설정 창이 떴으면 그 사실이 먼저 들어간 뒤다. 창이 떠 있는 동안에는 말풍선이 뜨지 않는다.
+        tell(.launch)
     }
 
     // MARK: - 설정
@@ -199,7 +215,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return true
         }
         m.onDeleteToken = { [weak self] in self?.deleteToken() }
-        m.onPanel = { [weak self] on in if on { self?.panel.orderFrontRegardless() } else { self?.panel.orderOut(nil) } }
+        m.onPanel = { [weak self] on in
+            if on { self?.panel.orderFrontRegardless() } else { self?.panel.orderOut(nil) }
+            self?.tell(.character(shown: on))
+        }
         m.onHotKey = { [weak self] in self?.bindHotKey() ?? false }
         m.onTypeKey = { [weak self] in self?.bindTypeKey() ?? false }
         // 새 조합을 받는 동안에는 걸어 둔 단축키를 풀어, 그 조합을 눌러도 설정 창이 받게 한다.
@@ -275,9 +294,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let w = self?.onboarding
             self?.onboarding = nil
             w?.close()
+            self?.tell(.onboarding(open: false))
         }
         let w = OnboardingWindow(model: m)
         onboarding = w
+        tell(.onboarding(open: true))
         // 다른 앱 뒤에 숨어 있다가 나중에 딸려 나오지 않게, 처음부터 맨 앞에 띄운다.
         w.orderFrontRegardless()
         w.makeKeyAndOrderFront(nil)
@@ -368,7 +389,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         model.onStop = { [weak self] in self?.stopAll() }
         model.onResume = { [weak self] in self?.utterance("계속해", spoken: false) }
         model.onAnswer = { [weak self] ok in self?.reply(ok) }
-        model.onToggle = { [weak self] in self?.toggleListening() }
+        // 입술을 눌렀다는 것만 말풍선에 알린다. 단축키나 메뉴로 바꾼 것은 알리지 않는다.
+        model.onToggle = { [weak self] in
+            self?.tell(.pressed)
+            self?.toggleListening()
+        }
         model.onSubmit = { [weak self] t in self?.utterance(t, typed: true) }
         model.onTyping = { [weak self] on in self?.panel.typing(on) }
         NotificationCenter.default.addObserver(forName: NSWindow.didResizeNotification, object: panel, queue: .main) { [weak self] _ in
@@ -1123,7 +1148,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if op.realtime { Task { await op.stopReflex("사용자가 글 칸을 엶") } }
         model.onTyping(true)
     }
-    @objc private func togglePanel() { if panel.isVisible { panel.orderOut(nil) } else { panel.orderFrontRegardless() } }
+    @objc private func togglePanel() {
+        if panel.isVisible { panel.orderOut(nil) } else { panel.orderFrontRegardless() }
+        tell(.character(shown: panel.isVisible))
+    }
     @objc private func quit() { NSApp.terminate(nil) }
     func applicationWillTerminate(_ n: Notification) { brain.stop() }
 
