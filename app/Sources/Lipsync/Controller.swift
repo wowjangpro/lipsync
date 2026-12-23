@@ -168,9 +168,13 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         // 켜는 법 말풍선. 창은 화면을 보기 시작하기 전에 만들어 둔다. 진짜 설정에 적는 곳은 여기 하나뿐이다.
         let kept = UserDefaults.standard
-        hintBubble = HintBubble(panel: panel)
+        let bubble = HintBubble(panel: panel)
+        hintBubble = bubble
         hint = LipsHint(read: { .init(done: kept.bool(forKey: "hintDone"), shows: kept.integer(forKey: "hintShows")) },
                         write: { kept.set($0.done, forKey: "hintDone"); kept.set($0.shows, forKey: "hintShows") })
+        // 좁은 화면에서 입술 옆에 자리가 없으면 띄우지 않는다. 실행 시작보다 먼저 넘겨 안 띄운 것이 세어지지 않게 한다.
+        bubble.onRoom = { [weak self] in self?.tell(.room(enough: $0)) }
+        tell(.room(enough: bubble.hasRoom))
         modeWatch = model.$mode.removeDuplicates().sink { [weak self] m in self?.tell(.mode(m)) }
         buildMenus()
         registerHotKey()
