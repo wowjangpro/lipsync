@@ -22,6 +22,8 @@ struct LipsHint {
         case character(shown: Bool)
         /// 사용자가 입술을 눌렀다.
         case pressed
+        /// 새 일이 시작됐다. 하던 일 도중의 덧말은 넘어오지 않는다.
+        case task
     }
 
     /// 눌러 보지 않은 사람에게 말풍선이 뜨는 실행의 수.
@@ -64,10 +66,14 @@ struct LipsHint {
         case .onboarding(let open): onboarding = open
         case .character(let shown): character = shown
         case .mode(let m):
-            // 쉬다가 새 일로 들어갈 때만 접는다. 말하다가 일로 돌아오는 것은 같은 일이다.
+            // 일 시작 사건이 주된 길이다. 사건 없이 상태만 올 때는 쉬다가 일로 들어갈 때만 접는다. 말하다가 일로 돌아오는 것은 같은 일이다.
             // 처음 설정 창이 떠 있는 동안 시켜 본 일은 세지 않는다.
             if launched, !onboarding, Self.resting(mode), m == .working { folded = true }
             mode = m
+        case .task:
+            // 일을 시작하면 그 실행에서는 접는다. 답을 읽는 중에 시작한 일도 같다.
+            // 처음 설정 창이 떠 있는 동안 시켜 본 일은 세지 않는다.
+            if launched, !onboarding { folded = true }
         case .pressed:
             if !saved.done {
                 saved.done = true

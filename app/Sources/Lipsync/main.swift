@@ -1596,6 +1596,21 @@ if let path = value("--transcribe") {
               play(&h, [.onboarding(open: true), .launch, .mode(.working), .mode(.listening), .mode(.working), .mode(.listening), .onboarding(open: false)]),
               "감춤 감춤 감춤 감춤 감춤 감춤 뜸")
 
+        box = Box()
+        h = run(box)
+        check("(마) 답을 읽는 중에 새 일: 실행, 듣는 중, 말하는 중, 일 시작, 일하는 중, 듣는 중",
+              play(&h, [.launch, .mode(.listening), .mode(.speaking), .task, .mode(.working), .mode(.listening)]),
+              "뜸 뜸 감춤 감춤 감춤 감춤")
+        check("(마) 한 번 셈", kept(box), "눌러 봄 아니오, 뜬 실행 1")
+        box = Box()
+        h = run(box)
+        check("(바) 처음 설정 창이 열린 채 시작한 일은 접지 않음: 창 열림, 실행, 일 시작, 일하는 중, 듣는 중, 창 닫힘",
+              play(&h, [.onboarding(open: true), .launch, .task, .mode(.working), .mode(.listening), .onboarding(open: false)]),
+              "감춤 감춤 감춤 감춤 감춤 뜸")
+        box = Box()
+        h = run(box)
+        check("실행 시작 전의 일 시작은 접지 않음", play(&h, [.task, .launch]), "감춤 뜸")
+
         print("== 자리")
         // 입술 네모와 말풍선 크기는 실제와 비슷한 값. 화면은 메뉴 막대 아래의 쓸 수 있는 네모.
         let screen = CGRect(x: 0, y: 0, width: 1440, height: 875)
