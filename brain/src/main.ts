@@ -17,7 +17,7 @@ import { webHooks, whenSearched } from './web.ts'
 import * as work from './work.ts'
 import { listen, send, settle, type Follow, type FromApp, type Heard, type Place, type Screen } from './wire.ts'
 
-const MODEL = process.env.LIPSYNC_MODEL || 'claude-opus-5-5'
+const MODEL = process.env.LIPSYNC_MODEL || 'claude-opus-5-6'
 type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 const DEPTH: Effort[] = ['low', 'medium', 'high', 'xhigh', 'max']
 // 조작은 빠르게 한다. 깊이 생각할 일은 감독이 맡고, 감독이 되돌려 보낸 뒤에는 비서도 더 깊이 생각한다.

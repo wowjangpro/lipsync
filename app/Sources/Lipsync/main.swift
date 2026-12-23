@@ -608,10 +608,10 @@ if let path = value("--transcribe") {
         // --dark 를 주면 어두운 모양으로, 아니면 밝은 모양으로 찍는다. 시스템 설정은 건드리지 않는다.
         w.appearance = NSAppearance(named: arguments.contains("--dark") ? .darkAqua : .aqua)
         m.onReload = {
-            m.choices = [.init(value: "claude-opus-5-5", name: "Default (recommended)", about: "Opus 5.5 · For complex work and everyday tasks", efforts: all),
-                         .init(value: "claude-opus-5-5", name: "Opus 5.5", about: "For complex work and everyday tasks", efforts: all),
+            m.choices = [.init(value: "claude-opus-5-6", name: "Default (recommended)", about: "Opus 5.6 · For complex work and everyday tasks", efforts: all),
+                         .init(value: "claude-opus-5-6", name: "Opus 5.6", about: "For complex work and everyday tasks", efforts: all),
                          .init(value: "claude-fable-5-2", name: "Fable 5.2", about: "For your toughest challenges", efforts: all),
-                         .init(value: "claude-sonnet-5-5", name: "Sonnet 5.5", about: "Most efficient for simpler tasks", efforts: all)]
+                         .init(value: "claude-sonnet-5-6", name: "Sonnet 5.6", about: "Most efficient for simpler tasks", efforts: all)]
             m.voice = .init(mode: "learning", asked: 12, need: 20, ready: true)
             m.skipped = [.init(id: 0, text: "그 보고서 파일 좀 지워 줘")]
             m.veils = [.init(key: "com.kakao.KakaoTalkMac", name: "카카오톡", whole: true)]

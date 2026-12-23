@@ -6,7 +6,7 @@ import SwiftUI
 /// 사용자가 설정 창에서 고른 값. 고르지 않은 것은 추천값을 쓴다.
 @MainActor
 enum Prefs {
-    static let recommendedModel = "claude-opus-5-5"
+    static let recommendedModel = "claude-opus-5-6"
     static let recommendedEffort = "low"
     private static let d = UserDefaults.standard
 
@@ -178,7 +178,7 @@ final class SettingsModel: ObservableObject {
         if let m = model, m != Prefs.recommendedModel, !out.contains(where: { $0.value == m }) { out.append(Choice(value: m, name: m, about: "", efforts: [])) }
         return out
     }
-    var recommendedName: String { choices.first { $0.value == Prefs.recommendedModel && !$0.name.hasPrefix("Default") }?.name ?? "Opus 5.5" }
+    var recommendedName: String { choices.first { $0.value == Prefs.recommendedModel && !$0.name.hasPrefix("Default") }?.name ?? "Opus 5.6" }
     var about: String { choices.last { $0.value == (model ?? Prefs.recommendedModel) && !$0.about.isEmpty }?.about ?? "" }
     /// 고른 모델이 받는 깊이 단계.
     var efforts: [String] {
