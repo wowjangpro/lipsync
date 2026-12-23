@@ -1,4 +1,4 @@
-import { send } from './wire.ts'
+import { send, type Heard } from './wire.ts'
 
 /** 여러 일이 겹쳤을 때 하나도 빠뜨리지 않도록 적어 두는 목록. 일이 하나뿐이면 만들지 않는다. */
 export type State = 'new' | 'now' | 'later' | 'watch' | 'keep' | 'paused' | 'done' | 'failed' | 'cancelled'
@@ -24,7 +24,14 @@ export interface Todo {
   stop?: Stop
   /** 마지막으로 살아난 차례(열린 일이나 계속하는 일이 된 때). 말과 견줄 순번이다. */
   opened?: number
+  /** 멈추거나 취소될 때 묶은, 그 일의 기준 목소리 번호(앱이 붙임). 다시 살아나면 지운다. */
+  voiceBase?: number
+  /** 묶은 뒤 비서에게 넘어간 사용자 말 가운데 마지막으로 분명했던 목소리. 가릴 수 없는 말은 바꾸지 않는다. */
+  voiceLast?: Voiced
 }
+
+/** 분명했던 목소리 하나: 기준과 같음, 다름, 손으로 넣은 말(글 칸·화면 단추). */
+export interface Voiced { fact: 'known' | 'other' | 'typed'; text: string; at: number }
 
 /** filled 는 이 멈춤이 비어 있던 적어 둔 글에 채운 글이다. 멈춘 사실과 같은 뜻이라 사실을 넣는 글에서는 빼고 보인다. */
 export interface Stop { at: number; by: string; filled?: string }
@@ -63,10 +70,58 @@ let lastSaid: { text: string; order: number; typed: boolean } | null = null
 /** 이번 차례에 사용자의 말이 넘어왔는지. */
 let saidThisTurn = false
 
-/** 사용자의 말이 비서에게 넘어갔다. typed 는 글 칸에 쓴 말이다. */
-export function heard(text: string, typed: boolean) {
+/** 앱이 지금 일의 기준 목소리로 알려 온 번호. 일이 멈추거나 취소될 때 그 일에 묶는다. */
+let taskBase: number | undefined
+export function base(b: number | undefined) {
+  taskBase = b
+}
+
+/** 묶이지 않은 일이 멈출 때 지금 일의 기준 번호를 묶는다. 이미 묶인 일은 그대로 둔다. */
+function bind(t: Todo) {
+  if (t.voiceBase !== undefined || taskBase === undefined) return
+  t.voiceBase = taskBase
+  delete t.voiceLast
+}
+function unbind(t: Todo) {
+  delete t.voiceBase
+  delete t.voiceLast
+}
+const bound = (t: Todo) => t.voiceBase !== undefined && stopping(t.state)
+
+/**
+ * 사용자의 말이 비서에게 넘어갔다. typed 는 글 칸에 쓴 말이다(멈춘 사실의 글에 씀).
+ * facts 는 앱이 잰 목소리 사실: 묶인 멈춘 일마다 분명한 것(같음, 다름, 손으로 넣은 말)만 적고, 가릴 수 없음은 앞의 것을 그대로 둔다.
+ * 마이크 말의 표에 그 일의 번호가 없으면(빈 표 포함) 앱이 그 기준을 더 들고 있지 않은 것이라 묶음을 푼다. 표가 없는 말(앱 소식)은 아무것도 바꾸지 않는다.
+ */
+export function heard(text: string, typed: boolean, facts?: Heard) {
   lastSaid = { text, order: ++order, typed }
   saidThisTurn = true
+  if (facts === undefined) return
+  for (const t of items.filter(bound)) {
+    const fact = facts === 'typed' ? 'typed' : facts[String(t.voiceBase)]
+    if (fact === undefined) {
+      unbind(t)
+      continue
+    }
+    if (fact !== 'unsure') t.voiceLast = { fact, text: text.slice(0, 80), at: Date.now() }
+  }
+}
+
+/** 기록에 남길 한 줄: 묶인 멈춘 일마다 이 말의 목소리. 묶인 일이 없거나 표가 없는 말이면 빈 글. heard 를 부른 뒤에 부른다. */
+export function voiceLine(facts?: Heard): string {
+  const list = items.filter(bound)
+  if (facts === undefined || !list.length) return ''
+  if (facts === 'typed') return '글 칸이나 화면 단추로 넣은 말'
+  return list.map((t) => `[${t.id}] 기준 ${t.voiceBase}: ${{ known: '같음', other: '다름', unsure: '가릴 수 없음' }[facts[String(t.voiceBase)] ?? 'unsure']}`).join(', ')
+}
+
+/** 멈춘 일을 다시 살리려 할 때: 묶여 있고 마지막으로 분명했던 목소리가 다름이면 열지 않는 까닭을 돌려준다. 열어도 되면 null. */
+export function reopenBlock(id: number): string | null {
+  const t = items.find((i) => i.id === id)
+  if (!t || !bound(t) || t.voiceLast?.fact !== 'other') return null
+  const last = t.voiceLast
+  console.error(`정지 뒤 다시 열기 막음: [${t.id}] 기준 ${t.voiceBase}, 마지막 분명한 목소리 다름 "${last.text}"`)
+  return `[${t.id}] '${t.what}' 은 다시 열지 않았다: 멈춘 뒤 마지막으로 분명히 들린 목소리("${last.text}", ${ago(last.at)} 전)가 그 일의 기준 목소리(그 일을 시킨 목소리, 주인이 정해졌으면 주인 목소리)와 달랐다. 이 일은 멈춤 그대로다. 같은 목소리로 다시 말하거나 글 칸으로 시키면 열린다.`
 }
 
 /**
@@ -88,12 +143,17 @@ const stopping = (s?: State) => s === 'paused' || s === 'cancelled'
 export function set(id: number, patch: Partial<Pick<Todo, 'what' | 'asked' | 'state' | 'note' | 'watch' | 'wait' | 'orders' | 'until'>>): Todo {
   const t = items.find((i) => i.id === id)
   if (!t) throw new Error(`할 일 ${id} 이(가) 없다.`)
-  if (patch.state && !stopping(patch.state)) delete t.stop
+  if (patch.state && !stopping(patch.state)) {
+    delete t.stop
+    unbind(t)
+  }
   // 살아 있던 일이 멈추거나 취소될 때, 그 일이 마지막으로 살아난 뒤에 넘어온 말이 있으면 그 말에 따라 멈춘 것으로 적는다.
   // 누구 목소리였는지는 모르므로 받은 말 자체를 적는다.
   else if (stopping(patch.state) && alive(t) && lastSaid && lastSaid.order > (t.opened ?? 0)) {
     t.stop = { at: Date.now(), by: `${lastSaid.typed ? '글 칸에 쓴 말' : '들린 말'} "${lastSaid.text.slice(0, 80)}" 에 따라 비서가 ${patch.state === 'cancelled' ? '취소함' : '멈춤'}` }
   }
+  // 살아 있던 일이 멈추거나 취소되면 그때의 기준 목소리 번호를 묶는다.
+  if (stopping(patch.state) && alive(t)) bind(t)
   if (patch.state && !alive(t) && alive({ ...t, state: patch.state })) t.opened = ++order
   Object.assign(t, patch, { at: Date.now() })
   changed()
@@ -126,6 +186,7 @@ export function pauseAll(note: string, stop?: Stop) {
   for (const t of items) {
     if (!open(t) && t.state !== 'keep') continue
     if (stop) t.stop = t.stop ?? { ...stop, ...((!t.note || t.note === note) && { filled: note }) }
+    bind(t)
     Object.assign(t, { state: 'paused', note: t.note || note, at: Date.now() })
   }
   changed()

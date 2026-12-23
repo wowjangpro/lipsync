@@ -14,7 +14,7 @@ import * as todos from './todos.ts'
 import * as schedule from './schedule.ts'
 import { webHooks, whenSearched } from './web.ts'
 import * as work from './work.ts'
-import { listen, send, settle, type Follow, type FromApp, type Place, type Screen } from './wire.ts'
+import { listen, send, settle, type Follow, type FromApp, type Heard, type Place, type Screen } from './wire.ts'
 
 const MODEL = process.env.LIPSYNC_MODEL || 'claude-opus-5-5'
 type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max'
@@ -449,7 +449,7 @@ let judging = 0
  * received: 두뇌가 앱에서 그 말을 받은 순번(brake.stamp). 미뤘다가 다시 불러도 처음 것을 그대로 넘긴다(정지 앞에 받은 말로는 그물을 풀지 않게).
  * again: 멈춤 대기에서 다시 넘기는 멈춤 낱말이라 정지를 다시 세우지 않는다.
  */
-function onUser(text: string, screen: Screen, fromApp: boolean, follow?: Follow, halted = false, uid?: number, gate: Gate = 'none', voices?: string, received = brake.stamp(), again = false) {
+function onUser(text: string, screen: Screen, fromApp: boolean, follow?: Follow, halted = false, uid?: number, gate: Gate = 'none', voices?: string, facts?: Heard, received = brake.stamp(), again = false) {
   // 사용자가 멈춘 동안 시작하려 해 묶어 둔 일정의 글이면 비서에게 넘기지 않는다. 막힘이 풀릴 때 다시 알린다.
   if (fromApp && schedule.drops(text)) {
     if (unanswered === 0 && judging === 0 && !handing && !halting) send({ t: 'idle' })
@@ -457,7 +457,7 @@ function onUser(text: string, screen: Screen, fromApp: boolean, follow?: Follow,
   }
   // 인수인계를 쓰는 동안 들어온 말은 새 대화에서 받는다.
   if (handing) {
-    afterHandoff.push(() => onUser(text, screen, fromApp, follow, halted, uid, gate, voices, received, again))
+    afterHandoff.push(() => onUser(text, screen, fromApp, follow, halted, uid, gate, voices, facts, received, again))
     return
   }
   // 마이크로 들은 말은 비서에게 넘기기 전에 듣는 담당이 가린다. 멈추라는 말은 기다리지 않고 바로 넘긴다.
@@ -486,7 +486,7 @@ function onUser(text: string, screen: Screen, fromApp: boolean, follow?: Follow,
         console.error(`들은 말 ${uid}: 받아들임`)
         send({ t: 'heard', uid, heeded: true, ...(heard.voice && { voice: heard.voice }) })
       }
-      onUser(text, screen, fromApp, follow, halted, uid, gateAfter(verdict), voices, received)
+      onUser(text, screen, fromApp, follow, halted, uid, gateAfter(verdict), voices, facts, received)
     })
     return
   }
@@ -503,7 +503,7 @@ function onUser(text: string, screen: Screen, fromApp: boolean, follow?: Follow,
     session.interrupt().catch((e) => console.error('중단 실패:', e))
   }
   if (halting) {
-    afterHalt.push(() => onUser(text, screen, fromApp, follow, halted, uid, gate, voices, received, true))
+    afterHalt.push(() => onUser(text, screen, fromApp, follow, halted, uid, gate, voices, facts, received, true))
     return
   }
   send({ t: 'busy' })
@@ -512,7 +512,7 @@ function onUser(text: string, screen: Screen, fromApp: boolean, follow?: Follow,
   // 멈춘 사실의 근거로 쓸 마지막 사용자 말. 듣는 담당이 무시한 말과 앱이 보낸 글은 여기까지 오지 않거나 넣지 않는다.
   // 정지 뒤에 받은 사용자 말이 비서에게 넘어가면 그물을 푼다(멈춤 낱말 자체도).
   if (!fromApp) {
-    todos.heard(text, gate === 'none' && !halted)
+    todos.heard(text, gate === 'none' && !halted, facts)
     brake.heard(received)
   }
   if (uid !== undefined && !fromApp && gate !== 'heeded') {
@@ -543,6 +543,9 @@ function onUser(text: string, screen: Screen, fromApp: boolean, follow?: Follow,
   const gap = !fromApp && follow ? `\n(바로 앞에 들은 말: "${follow.before}". 그 말이 끝나고 ${follow.after.toFixed(1)}초 뒤에 이 말이 시작됐다.)` : ''
   // 한 덩어리 안에서 목소리가 바뀌었으면 어느 부분이 누구 목소리인지를 말 바로 아래에 둔다.
   const heardAs = voices && !fromApp ? `\n${voices}` : ''
+  // 멈춘 일에 묶인 기준 목소리가 있으면 이 말의 목소리 사실을 기록에만 남긴다. 비서 본문에는 싣지 않는다(시험에서 그 줄이 다른 목소리의 새 일까지 막았다). 목소리 사실은 다시 열기 막기에만 쓴다.
+  const voiceAs = fromApp ? '' : todos.voiceLine(facts)
+  if (voiceAs) console.error(`정지 뒤 목소리 사실: "${text.slice(0, 40)}" ${voiceAs}`)
   const body = `${carryOver}${done}${known}${have}${lessons}${saved}${plan}[지금] ${new Date().toLocaleString('sv-SE')}\n\n[${label}]\n${text}${heardAs}${gap}${aside}\n\n[현재 화면]\n${screen.text}`
   carryOver = ''
   const repeat = text.startsWith(KEEP_MARK)
@@ -610,7 +613,10 @@ advisor.warm()
 listener.warm()
 listen((m) => {
   switch (m.t) {
-    case 'user': return onUser(m.text, m.screen, m.fromApp === true, m.follow, m.halted === true, m.uid, m.spoken === true ? 'ask' : 'none', typeof m.voices === 'string' && m.voices ? m.voices : undefined)
+    case 'user':
+      // 앱이 지금 일의 기준 목소리로 알려 온 번호(없으면 비움). 이 말 뒤에 멈추는 일에 묶는다.
+      todos.base(typeof m.base === 'number' ? m.base : undefined)
+      return onUser(m.text, m.screen, m.fromApp === true, m.follow, m.halted === true, m.uid, m.spoken === true ? 'ask' : 'none', typeof m.voices === 'string' && m.voices ? m.voices : undefined, m.heard)
     case 'judge': return onJudge(m)
     case 'watched': return todos.watched(m.id, m.ok ? 'done' : 'failed')
     case 'began': {
@@ -651,6 +657,7 @@ listen((m) => {
       } else renew()
       return
     case 'interrupt':
+      todos.base(typeof m.base === 'number' ? m.base : undefined)
       stopped = true
       pressedAt = Date.now()
       if (unanswered > 0 && saids.length && !todos.pending().length) todos.add(saids.join(' / '), 'now')

@@ -12,19 +12,25 @@ export interface Place { app: string; window: string; document: string }
 /** 앞 말이 끝나고 after 초 만에 이어진 말이다. 한 문장이 쉬는 사이에 끊겼을 수 있다. */
 export interface Follow { before: string; after: number }
 
+/** 앱이 들고 있는 기준 목소리 번호마다 이 말의 목소리: 같음(known), 다름(other), 가릴 수 없음(unsure). 글 칸·화면 단추로 넣은 말은 'typed'. */
+export type Heard = Record<string, 'known' | 'other' | 'unsure'> | 'typed'
+
 export type FromApp =
   /**
    * spoken 은 마이크로 들은 말이다. 글로 입력한 말과 달리 비서에게 한 말이 아닐 수 있다.
    * voices 는 그 말 한 덩어리 안에서 목소리가 바뀌었을 때만 온다. 어느 부분이 누구 목소리로 들렸는지 앱이 소리로 재어 적은 한 줄이다.
+   * base 는 앱이 지금 일의 기준 목소리(주인, 또는 일을 시킨 목소리)에 붙인 번호다. 두뇌가 멈추는 일에 묶는다.
+   * heard 는 마이크 말이면 늘 온다(앱이 기준을 하나도 들고 있지 않으면 빈 표). 글 칸·화면 단추로 넣은 말은 'typed', 앱이 보낸 소식에는 없다. 그래서 마이크 말·글 칸·앱 소식을 이것으로 가른다(spoken 은 멈춤 낱말 말에서 거짓이라 가르지 못함).
    */
-  | { t: 'user'; text: string; screen: Screen; fromApp?: boolean; follow?: Follow; halted?: boolean; uid?: number; spoken?: boolean; voices?: string }
+  | { t: 'user'; text: string; screen: Screen; fromApp?: boolean; follow?: Follow; halted?: boolean; uid?: number; spoken?: boolean; voices?: string; base?: number; heard?: Heard }
   /** 승인을 기다리는 중에 들린 말. qid 는 물음 번호, uid 는 말 번호이고 판정에 그대로 돌려준다. follow 는 듣는 담당에게만 준다. */
   | { t: 'judge'; text: string; what: string; qid?: number; uid?: number; follow?: Follow }
   | { t: 'result'; id: number; text: string; image?: string; film?: string; error?: boolean; place?: Place }
   | { t: 'forget' }
   | { t: 'watched'; id: number; ok: boolean }
   | { t: 'note'; said: string; place?: Place }
-  | { t: 'interrupt' }
+  /** base: 멈출 때 하던 일의 기준 목소리 번호. */
+  | { t: 'interrupt'; base?: number }
   /** 설정 창에서 일정을 취소했다. */
   | { t: 'unschedule'; id: number }
   /** 설정 창에서 허락한 사이트를 지웠다. */
