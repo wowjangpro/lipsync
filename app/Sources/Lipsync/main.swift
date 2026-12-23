@@ -958,8 +958,10 @@ if let path = value("--transcribe") {
             /// 말풍선과 입술, 알약 자리의 사실을 적는다.
             @MainActor func say(_ name: String) {
                 let lips = StatusPanel.lips(in: panel.frame), b = bubble.frame, s = panel.solid
-                // 알약과 그 아래 것들의 자리: 그려진 내용에서 입술 아래 끝의 12pt 위부터 아래.
-                let below = CGRect(x: s.minX, y: s.minY, width: s.width, height: max(0, lips.minY + LipsHint.tuck - s.minY))
+                // 알약과 그 아래 것들이 실제로 그려진 네모. 그려진 내용(solid)에는 양옆 12, 아래 10 의 여백이 들어 있어 뺀다.
+                // 알약의 위 끝은 입술 아래 끝에서 6pt 위다(사이 6 에 위로 12 당김, Panel.swift 의 VStack 과 padding). 입술 아래에 아무것도 없으면 빈 네모다.
+                let top = lips.minY + 6, bottom = s.minY + 10
+                let below = top - bottom > 1 ? CGRect(x: s.minX + 12, y: bottom, width: s.width - 24, height: top - bottom) : .zero
                 let screen = panel.screen?.visibleFrame ?? .zero
                 let mid = CGPoint(x: b.midX, y: h - b.midY)
                 print("\(name): 말풍선 \(bubble.isShown ? "보임" : "감춤"), \(bubble.isLeft ? "왼쪽" : "오른쪽"), 네모 x \(Int(b.minX))~\(Int(b.maxX)) y \(Int(b.minY))~\(Int(b.maxY)), 입술과 겹침 \(b.intersects(lips) ? "예" : "아니오"), 알약 자리와 겹침 \(b.intersects(below) ? "예" : "아니오"), 화면 안 \(screen.contains(b) ? "예" : "아니오"), 말풍선 자리가 우리 창으로 잡힘 \(ours(mid))")
@@ -1400,8 +1402,6 @@ if let path = value("--transcribe") {
     // 값이 빠졌거나 틀려도 이 갈래가 잡아 쓰는 법을 찍고 끝낸다. 어떤 길로든 exit 으로 끝나 아래의 보통 실행에 닿지 않는다.
     Task { @MainActor in await VoiceTools.run(arguments) }
     RunLoop.main.run()
-} else if arguments.first == "--hint-check" {
-    // 점검: 켜는 법 말풍선이 뜨고 사라지는 조건과 자리 셈을 화면 없이 몬다. 저장은 메모리 값에만 하고 사용자 설정은 읽지도 쓰지도 않는다.
 } else if arguments.first == "--launch-check" {
     // 점검: 보통 실행이 받는 인자를 가리는 셈을 화면 없이 본다. 앱을 띄우지 않는다.
     var failed = 0, checked = 0
@@ -1434,6 +1434,8 @@ if let path = value("--transcribe") {
     // 통과해도 맺음 줄은 찍는다. 묶음 스크립트가 이 줄과 실패 줄만 걸러 본다.
     print("점검 \(checked)개 가운데 실패 \(failed)개")
     exit(failed == 0 ? 0 : 1)
+} else if arguments.first == "--hint-check" {
+    // 점검: 켜는 법 말풍선이 뜨고 사라지는 조건과 자리 셈을 화면 없이 몬다. 저장은 메모리 값에만 하고 사용자 설정은 읽지도 쓰지도 않는다.
     MainActor.assumeIsolated {
         var failed = 0, checked = 0
         func check(_ name: String, _ got: String, _ want: String) {
