@@ -95,6 +95,8 @@ if let path = value("--transcribe") {
     // 맨 끝에 "~"를 붙이면 그 말의 판정을 다음 말이 들린 뒤에 알린다. 판정이 늦게 와도 그 말의 목소리에 묶이는지 본다.
     // short 는 첫 파일을 쉬는 중의 말로, 나머지를 일하는 중의 말로 넣으며 모두 받아들여진 것으로 알린다. 이름 끝에 "@"를 붙이면 비서의 이름을 부른 말로 넣는다("@+"처럼 받아들임 표시와 함께 쓸 수 있다).
     // none 과 short 의 기준 파일은 끝에 일을 시킨 목소리와의 거리를 찍는 데만 쓴다.
+    // 시험 파일 자리에 "정지" 를 두면 거기서 일을 멈춘 것으로 친다: 멈출 때 묶일 기준 번호를 찍고, 앱과 같은 차례로 일하는 중을 끄고 일을 시킨 목소리를 잊는다(멈춘 일의 기준 표는 남음).
+    // 정지 뒤의 말마다 승인 확인 값(lastSpeaker), 멈춘 일의 기준마다의 목소리 사실, 두뇌로 실릴 지금 일의 기준 번호를 함께 찍는다(정지가 없으면 찍지 않아 앞의 줄은 그대로다).
     Task { @MainActor in
         guard let guides = ProcessInfo.processInfo.environment["LIPSYNC_GUIDES"], !guides.isEmpty else {
             // 주지 않으면 사용자의 목소리 설정을 덮어쓴다.
@@ -149,7 +151,16 @@ if let path = value("--transcribe") {
             let ears = Ears()
             // 다음 말이 들린 뒤로 미뤄 둔 판정.
             var held: [() -> Void] = []
+            var stopped = false
             for name in tests {
+                if name == "정지" {
+                    let bound = voice.taskBase()
+                    voice.taskEnded()
+                    working = false
+                    stopped = true
+                    print("\n== 정지 (멈춘 일에 묶일 기준 번호 \(bound.map(String.init) ?? "없음"), 일하는 중을 끄고 일을 시킨 목소리를 잊음)")
+                    continue
+                }
                 // 끝의 표시: "@"(이름을 부른 말) 뒤에 "+", "+수", "-수"가 올 수 있다.
                 let tail = name.range(of: "@?(\\+[0-9]*|-[0-9]+)?~?$", options: .regularExpression).map { String(name[$0]) } ?? ""
                 let named = tail.hasPrefix("@")
@@ -174,6 +185,11 @@ if let path = value("--transcribe") {
                     let t = voice.heardTally
                     print(String(format: "    통짜 거리 %@, 추출 통짜 %d번 조각 %d번, accepts %.0fms 가운데 조각 분석 %.0fms", t.whole.map { String(format: "%.2f", $0) } ?? "-", t.wholes, t.parts, took, t.ms))
                     print("    넘김 \(ok), 섞임 \(voice.heardMixed)")
+                    if stopped {
+                        let speaker = voice.lastSpeaker()
+                        let facts = voice.stopFacts().sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value == .known ? "같음" : $0.value == .other ? "다름" : "가릴 수 없음")" }
+                        print("    승인 확인 \(speaker == .known ? "known" : speaker == .other ? "other" : "unsure"), 멈춘 일 기준별 사실 [\(facts.joined(separator: " "))], 지금 일의 기준 번호 \(voice.taskBase().map(String.init) ?? "없음")")
+                    }
                     print("    표기: \(voice.heardNote ?? "없음")")
                     print("    두뇌로 넘어갈 글: \(ok ? text + (voice.heardNote.map { "\n      voices: " + $0 } ?? "") : "(넘기지 않음)")")
                     guard ok else { return }
@@ -293,6 +309,36 @@ if let path = value("--transcribe") {
             check("승인 확인 자리: 기준과 0.30 인 말", said(0.30), "known")
             check("승인 확인 자리: 덩어리는 0.30, 조각 둘이 0.30 과 0.48", said(0.30, [0.30, 0.48]), "unsure")
             check("승인 확인 자리: 덩어리는 0.30, 조각 둘이 모두 0.30", said(0.30, [0.30, 0.30]), "known")
+        }
+        do {
+            // 정지 뒤 목소리 사실(멈춘 일의 기준 표). 점검 손잡이와 합성 특징(2차원 단위 벡터, 거리 = 1 - cos)으로 본다.
+            func unit(_ d: Float) -> [Float] { [1 - d, (1 - (1 - d) * (1 - d)).squareRoot()] }
+            func word(_ s: Voice.Speaker?) -> String { s.map { $0 == .known ? "같음" : $0 == .other ? "다름" : "가릴 수 없음" } ?? "없음" }
+            let base: [Float] = [1, 0]
+            check("정지 뒤 사실: 일을 시킨 목소리 기준과 0.40·0.48", "\(word(Voice.stopFact(base: base, owner: false, print: unit(0.40), mixed: false))), \(word(Voice.stopFact(base: base, owner: false, print: unit(0.48), mixed: false)))", "같음, 다름")
+            check("정지 뒤 사실: 주인 기준과 0.48·0.55", "\(word(Voice.stopFact(base: base, owner: true, print: unit(0.48), mixed: false))), \(word(Voice.stopFact(base: base, owner: true, print: unit(0.55), mixed: false)))", "같음, 다름")
+            check("정지 뒤 사실: 특징 없음(짧음)과 섞인 덩어리", "\(word(Voice.stopFact(base: base, owner: false, print: nil, mixed: false))), \(word(Voice.stopFact(base: base, owner: false, print: unit(0.1), mixed: true)))", "가릴 수 없음, 가릴 수 없음")
+            check("정지 뒤 사실을 싣는 꼴: 마이크 말의 빈 표, 글 칸", "\(Voice.heardField(spoken: true, facts: [:]) as? [String: String] == [:] ? "빈 표" : "다른 것"), \(Voice.heardField(spoken: false, facts: [1: .other]) as? String ?? "다른 것")", "빈 표, typed")
+            @MainActor func table() -> String {
+                let v = Voice(reading: false)
+                v.checkWorking(boss: base, heard: unit(0.48))
+                let k = v.taskBase()
+                let held = v.checkHeld
+                let first = v.stopFacts()
+                let same = v.checkHeld.elementsEqual(held) { $0 == $1 }
+                v.taskEnded()
+                let after = v.stopFacts()
+                let cleared = v.taskBase() == nil
+                let soft = Voice(reading: false)
+                soft.checkWorking(boss: base, soft: true, heard: nil)
+                var keys: [Int] = []
+                for _ in 0..<9 { v.checkWorking(boss: base, heard: nil); if let n = v.taskBase() { keys.append(n) } }
+                let kept = v.stopFacts().keys.sorted()
+                v.checkAge(2 * 60 * 60 + 1)
+                let aged = v.stopFacts().isEmpty
+                return "번호 \(k.map(String.init) ?? "없음") 사실 \(word(k.flatMap { first[$0] })), 바꾸지 않음 \(same), 일 끝난 뒤 표에 남음 \(k.map { after[$0] != nil } ?? false), 지금 기준 \(cleared ? "비움" : "남음"), 이름으로 선 기준 번호 \(soft.taskBase().map(String.init) ?? "없음"), 아홉째에 가장 오래된 것 빠짐 \(kept.count == 8 && !kept.contains(keys[0]) ? "예" : "아니오"), 2시간 지나 빠짐 \(aged ? "예" : "아니오")"
+            }
+            check("정지 뒤 기준 표", table(), "번호 1 사실 다름, 바꾸지 않음 true, 일 끝난 뒤 표에 남음 true, 지금 기준 비움, 이름으로 선 기준 번호 없음, 아홉째에 가장 오래된 것 빠짐 예, 2시간 지나 빠짐 예")
         }
         print("== 승인 살림 (값만 넣음)")
         for (voice, want) in [(Voice.Speaker.known, ["승인함", "거절함", "그대로 둠"]), (.unsure, ["안내하며 그대로 둠(처음)", "거절함", "그대로 둠"]), (.other, ["보내지 않음", "보내지 않음", "보내지 않음"])] {
