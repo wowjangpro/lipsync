@@ -281,6 +281,19 @@ if let path = value("--transcribe") {
             let owner: [Float] = [1, 0], heard: [Float] = [0.52, (1 - 0.52 * 0.52).squareRoot()]
             check("승인을 기다리는 중 기준과 0.48 인 말", "\(Voice.ownerVerdict(owner: owner, print: heard, seconds: 2).take ? "문을 지남" : "문에서 버림"), \(outcome(Voice.heardSpeaker(base: owner, print: heard, mixed: false, unconfirmed: false), true))", "문을 지남, 보내지 않음")
         }
+        do {
+            // 승인 확인 자리를 그대로 부른다(점검 손잡이 checkHeard, 합성 특징). 2차원 단위 벡터라 거리 = 1 - cos.
+            func unit(_ d: Float) -> [Float] { [1 - d, (1 - (1 - d) * (1 - d)).squareRoot()] }
+            @MainActor func said(_ heard: Float, _ pieces: [Float] = []) -> String {
+                let v = Voice(reading: false)
+                v.checkHeard(owner: [1, 0], heard: unit(heard), pieces: pieces.map(unit))
+                return "\(v.lastSpeaker())"
+            }
+            check("승인 확인 자리: 기준과 0.48 인 말", said(0.48), "other")
+            check("승인 확인 자리: 기준과 0.30 인 말", said(0.30), "known")
+            check("승인 확인 자리: 덩어리는 0.30, 조각 둘이 0.30 과 0.48", said(0.30, [0.30, 0.48]), "unsure")
+            check("승인 확인 자리: 덩어리는 0.30, 조각 둘이 모두 0.30", said(0.30, [0.30, 0.30]), "known")
+        }
         print("== 승인 살림 (값만 넣음)")
         for (voice, want) in [(Voice.Speaker.known, ["승인함", "거절함", "그대로 둠"]), (.unsure, ["안내하며 그대로 둠(처음)", "거절함", "그대로 둠"]), (.other, ["보내지 않음", "보내지 않음", "보내지 않음"])] {
             for (ok, w) in zip([true, false, nil] as [Bool?], want) { check("\(Approval.name(voice)) 의 말에 감독이 \(word(ok))", outcome(voice, ok), w) }
