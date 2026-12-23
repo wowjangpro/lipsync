@@ -82,6 +82,9 @@ if let path = value("--transcribe") {
     // short 는 첫 파일을 쉬는 중의 말로, 나머지를 일하는 중의 말로 넣으며 모두 받아들여진 것으로 알린다. 이름 끝에 "@"를 붙이면 비서의 이름을 부른 말로 넣는다("@+"처럼 받아들임 표시와 함께 쓸 수 있다).
     // none 과 short 의 기준 파일은 끝에 일을 시킨 목소리와의 거리를 찍는 데만 쓴다.
     // 시험 파일 자리에 "정지" 를 두면 거기서 일을 멈춘 것으로 친다: 멈출 때 묶일 기준 번호를 찍고, 앱과 같은 차례로 일하는 중을 끄고 일을 시킨 목소리를 잊는다(멈춘 일의 기준 표는 남음).
+    // 되풀이: 시험 파일을 흘려 넣는 길은 마디 끊기가 벽시계와 받아쓰기의 때를 따라 판마다 달라질 수 있다. 목소리 모델은 같은 표본에 같은 값을 낸다.
+    // 잰 폭: 사이에 0.3초 쉼이 든 섞임 파일이 5판 가운데 3판은 한 마디, 2판은 두 마디로 갈렸고, 마디 수가 같은 판끼리는 거리가 0.01~0.02 움직였다.
+    // 시험 파일 옆에 .cuts 를 두면 받아쓰기와 벽시계를 건너뛰어 되풀이해도 같다. 폴더에 앞 판의 목소리 기록이 남아 있으면 그 기준에서 시작하므로 알린다.
     // 정지 뒤의 말마다 승인 확인 값(lastSpeaker), 멈춘 일의 기준마다의 목소리 사실, 두뇌로 실릴 지금 일의 기준 번호를 함께 찍는다(정지가 없으면 찍지 않아 앞의 줄은 그대로다).
     Task { @MainActor in
         guard let guides = ProcessInfo.processInfo.environment["LIPSYNC_GUIDES"], !guides.isEmpty else {
@@ -93,6 +96,9 @@ if let path = value("--transcribe") {
         let split = rest.firstIndex(of: "--") ?? rest.count
         let refs = Array(rest[..<split]), tests = Array(rest[min(split + 1, rest.count)...])
         guard ["locked", "boss", "none", "short"].contains(state), !tests.isEmpty else { print("상태는 locked, boss, none, short 가운데 하나, 시험 파일은 \"--\" 뒤에"); exit(1) }
+        print("알림: 흘려 넣는 길은 마디 끊기가 벽시계와 받아쓰기의 때를 따라 판마다 달라질 수 있다(쉼 0.3초인 섞임 파일이 5판 가운데 한 마디 3판, 두 마디 2판). 시험 파일 옆에 .cuts 를 두면 되풀이해도 같다.")
+        // 기록은 목소리 상태를 만들 때 읽히므로 그 전에 본다. 폴더는 지우지 않는다.
+        if Voice.kept(in: URL(filePath: guides)) { print("알림: 이 폴더에 앞 판의 목소리 기록이 있어 그 기준이 남아 있다. 판마다 같은 데서 시작하려면 빈 폴더를 준다.") }
         let voice = Voice()
         voice.onLog = { print("    목소리: \($0)") }
         voice.start()
@@ -1471,6 +1477,10 @@ if let path = value("--transcribe") {
     // 1024 의 배수가 아닌 긴 길이. 잘림과 변환이 함께 돈다.
     let long = read("f48.wav", rate: 48000, float: true, count: 180126)
     check("48kHz 32비트 Float 180126 표본", long.map { abs($0 - 60042) <= 1 } ?? false, "60042 에서 1 안쪽", long.map(String.init) ?? "못 읽음")
+    print("== 앞 판의 목소리 기록이 남았는지")
+    check("빈 폴더", !Voice.kept(in: dir), "없음", Voice.kept(in: dir) ? "있음" : "없음")
+    FileManager.default.createFile(atPath: dir.appending(path: "voice.json").path, contents: Data("{}".utf8))
+    check("기록이 있는 폴더", Voice.kept(in: dir), "있음", Voice.kept(in: dir) ? "있음" : "없음")
     try? FileManager.default.removeItem(at: dir)
     check("임시 폴더를 지움", !FileManager.default.fileExists(atPath: dir.path), "없음", FileManager.default.fileExists(atPath: dir.path) ? "남음" : "없음")
     // 통과해도 맺음 줄은 찍는다. 묶음 스크립트가 이 줄과 실패 줄만 걸러 본다.
