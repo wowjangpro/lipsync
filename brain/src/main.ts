@@ -320,7 +320,7 @@ async function read(current: Query) {
         brake.turnEnded()
         // 이 차례에 묶인 활동(판정, 상담, 인수인계 등)은 끝 신호가 늦더라도 여기서 지운다.
         activity.turnClosed()
-        // 차례에 걸린 시간의 사실을 기록에 남긴다. 전체에서 모델을 부른 시간을 빼면 배선과 CLI 가 쓴 시간이다.
+        // SDK 가 결과에 실어 준 이 차례의 시간 두 칸과, 이 차례에 흘러든 부분 메시지 사건 수를 기록에 남긴다. 두 칸이 무엇을 재는지는 확인하지 못했다(API 쪽이 전체보다 크게 온 적이 있다). 견줄 때 서로 빼지 않는다.
         if (typeof m.duration_ms === 'number') console.error(`차례 시간: 전체 ${m.duration_ms}ms, API ${m.duration_api_ms}ms, 흐름 사건 ${streamed}줄`)
         streamed = 0
         // 단추로 끊긴 차례였는지는 여기서 꺼내 곧바로 내린다. 아래에서 답을 내보내기 전에 일찍 빠지는 갈래(인수인계, 멈춤 대기)가 있어, 답 곁에서 내리면 표시가 남아 다음 진짜 답이 버려진다.
