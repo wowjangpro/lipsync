@@ -901,7 +901,7 @@ if let path = value("--transcribe") {
                     $0.mode = .listening; $0.hearing = true; $0.todos = [("받은 편지함을 계속 지켜보기", "keep", "")]; $0.awaitingNext = true
                     $0.activityDelay = .zero; $0.doing = "plan"
                 }
-                Color.clear.frame(width: 400, height: 250)
+                panel { $0.starting = true }
             }
         }
         .padding(20)

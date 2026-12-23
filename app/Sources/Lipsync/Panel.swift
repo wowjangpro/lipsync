@@ -58,6 +58,8 @@ final class PanelModel: ObservableObject {
     @Published var todos: [(what: String, state: String, note: String)] = []
     /// 마이크가 켜져 있다. 작업 중에도 계속 듣는다.
     @Published var hearing = false
+    /// 듣기를 켜는 중이다. 마이크가 열릴 때까지 한동안 걸린다.
+    @Published var starting = false
     @Published var question: String?
     /// 물음 아래에 보이는 안내. 말로 승인이 안 된 까닭을 알린다.
     @Published var questionNote: String?
@@ -126,7 +128,7 @@ struct PanelView: View {
 
     private var status: String {
         switch model.mode {
-        case .off: "듣기 꺼짐"
+        case .off: model.starting ? "듣기 켜는 중" : "듣기 꺼짐"
         case .listening: "듣는 중"
         case .working: "작업 중"
         case .speaking: "말하는 중"
@@ -147,7 +149,8 @@ struct PanelView: View {
     /// 알약에 적을 한 줄. 꺼져 있으면 알약을 감춘다.
     private var line: String? {
         switch model.mode {
-        case .off: paused ? "멈춰 둔 일이 있어요" : nil
+        // 켜는 중에는 입술이 아직 꺼진 빛깔이라, 눌린 것을 알 수 있게 알약에 적는다.
+        case .off: model.starting ? status : paused ? "멈춰 둔 일이 있어요" : nil
         // 듣기만 하고 있을 때는 알약을 감춘다. 입술의 색으로 켜져 있음을 안다.
         // 계속하는 일의 차례 사이에 뒤에서 도는 활동은 그 일 글 뒤에 곁들인다. 계속하는 일이 없으면(일이 다 끝난 뒤) 보이지 않는다.
         case .listening: live ?? (model.waiting ? model.step : nil) ?? (model.todos.first { $0.state == "keep" }?.what).map(betweenTurns) ?? (paused ? "멈춰 둔 일이 있어요" : nil)
