@@ -1,5 +1,6 @@
 import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk'
 import { z } from 'zod'
+import * as activity from './activity.ts'
 import * as brake from './brake.ts'
 import * as guides from './guides.ts'
 import * as notes from './notes.ts'
@@ -72,7 +73,10 @@ async function forward(name: AppTool, raw: unknown) {
   const args = net.args
   // 정지 그물에 막힌 조작은 앱에 가지 않으니 조작함으로 세지 않는다. 계획 담당을 깨우지 않고 감독이 볼 조작 수도 올리지 않는다.
   const held = brake.blocks(name)
+  // 비서의 조작이 나가 있는 동안에는 활동을 보이지 않는다. 기다리지 않는 쓰기 한 줄씩이다.
+  activity.opOut()
   const r = await callApp(name, args)
+  activity.opBack()
   if (name === 'act') {
     const steps = (args as { steps: Step[] }).steps
     if (!held) work.didAct()
