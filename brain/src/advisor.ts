@@ -11,7 +11,7 @@ import { callApp, send } from './wire.ts'
  * 깊이 생각하는 감독. 조작하는 비서는 빠르게 움직이고, 뜻을 헤아리고 결과를 판정하는 일은 감독이 한다.
  * 코드가 낱말이나 횟수로 가르던 판단을 모두 여기로 옮겼다.
  */
-const MODEL = process.env.LIPSYNC_ADVISOR_MODEL || process.env.LIPSYNC_MODEL || 'claude-opus-5-5'
+const MODEL = process.env.LIPSYNC_ADVISOR_MODEL || process.env.LIPSYNC_MODEL || 'claude-opus-5-6'
 // 감독은 비서보다 얕게 생각하지 않는다.
 const DEPTH = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 const EFFORT = (process.env.LIPSYNC_ADVISOR_EFFORT || DEPTH[Math.max(DEPTH.indexOf((process.env.LIPSYNC_EFFORT || 'low') as (typeof DEPTH)[number]), 1)]) as (typeof DEPTH)[number]
