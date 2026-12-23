@@ -16,6 +16,7 @@
 //   그 도구 호출 덩이의 content_block_start(tool_use, 이름은 mcp__서버__도구, 덩이 번호)와 같은 번호의 content_block_stop. 꺼져 있으면 내지 않는다.
 //   이번 말에 ⟦기록느림⟧ 이 있으면 둘 사이를 0.3초 쉰다. ⟦기록오류 도구⟧ 는 시작 사건만 내고 결과 없이 오류로 끝난다. ⟦기록대기 도구⟧ 는 시작 사건만 내고 신호를 기다렸다가 0.3초 뒤 끝 사건 없이 마친다.
 //   감독은 판정에서 사용자의 말에 ⟦판정기록⟧ 이 있으면 답하기 전에 노트 도구(learn)를 부른다(사건도 같은 규칙).
+//   계획 담당은 가장 최근에 들어온 말에 ⟦계획기록⟧ 이 있으면 계획을 적기 전에 노트 도구(learn)를 부른다(사건도 같은 규칙).
 //   역할마다 대화를 열 때 부분 메시지가 켜져 있는지도 적는다(partial).
 // 듣는 담당: 들린 말 칸에 ⟦들음⟧ 이면 (들음), ⟦무시⟧ 면 (무시), ⟦늦게⟧ 면 0.4초 뒤 (모름), 그 밖에는 곧바로 (모름).
 // 감독: 늘 "예". 다만 판정([판정])에서 사용자의 말에 ⟦바로잡음⟧ 이 있으면 바로잡은 답을 붙여 통과시키고, ⟦판정없음⟧ 이면 빈 판정(받지 못함)을 낸다. ⟦판정느림⟧ 이면 0.6초 뒤에 낸다.
@@ -133,6 +134,10 @@ export function fakeQuery({ prompt, options }) {
         const plan = [...latest.matchAll(/⟦계획(느림)? (\{[\s\S]*?\})⟧/g)].at(-1)
         if (!/^\[계획\]$/m.test(text) || !plan) continue
         if (plan[1]) await sleep(2000)
+        if (latest.includes('⟦계획기록⟧')) {
+          yield* writing('learn', 'desk', true)
+          await call('learn', JSON.stringify({ add: [{ kind: '방법', text: '시험으로 꾸민 계획 담당의 노트 한 줄' }], remove: [] }), 'desk')
+        }
         yield* writing('plan', 'desk')
         await call('plan', JSON.stringify({ done: [], now: [], later: [], ...JSON.parse(plan[2]) }), 'desk')
         yield answer('')
