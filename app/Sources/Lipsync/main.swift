@@ -1548,6 +1548,23 @@ if let path = value("--transcribe") {
         exit(failed == 0 ? 0 : 1)
     }
 } else {
+    // 보통 실행. 이 갈래가 아는 옵션 밖의 것이 있으면 뜨지 않고 끝낸다.
+    // 점검 옵션의 오타나 빠진 값이 여기로 떨어져 앱이 뜨면 화면과 마이크를 쓰고 사용자의 설정 값(말풍선이 뜬 횟수 등)을 건드린다.
+    let valued: Set = ["--do", "--do-audio", "--stop-after"], plain: Set = ["--dry-run", "--approve"]
+    var skip = false
+    for a in arguments {
+        // 값 자리는 무엇으로 시작하든 값이다.
+        if skip { skip = false; continue }
+        if valued.contains(a) { skip = true; continue }
+        if a.hasPrefix("--"), !plain.contains(a) {
+            print("모르는 옵션이거나 값이 빠졌다: \(a). 앱을 띄우지 않고 끝낸다.")
+            exit(2)
+        }
+    }
+    if skip, let last = arguments.last {
+        print("값이 빠졌다: \(last). 앱을 띄우지 않고 끝낸다.")
+        exit(2)
+    }
     let controller = MainActor.assumeIsolated {
         let probe = (value("--do") ?? value("--do-audio").map { _ in "" }).map { Probe(text: $0, dryRun: arguments.contains("--dry-run"), approve: arguments.contains("--approve"),
                                               stopAfter: value("--stop-after").flatMap(Double.init),
