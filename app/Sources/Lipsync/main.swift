@@ -1272,6 +1272,153 @@ if let path = value("--transcribe") {
     // 값이 빠졌거나 틀려도 이 갈래가 잡아 쓰는 법을 찍고 끝낸다. 어떤 길로든 exit 으로 끝나 아래의 보통 실행에 닿지 않는다.
     Task { @MainActor in await VoiceTools.run(arguments) }
     RunLoop.main.run()
+} else if arguments.first == "--hint-check" {
+    // 점검: 켜는 법 말풍선이 뜨고 사라지는 조건과 자리 셈을 화면 없이 몬다. 저장은 메모리 값에만 하고 사용자 설정은 읽지도 쓰지도 않는다.
+    MainActor.assumeIsolated {
+        var failed = 0, checked = 0
+        func check(_ name: String, _ got: String, _ want: String) {
+            checked += 1
+            if got != want { failed += 1 }
+            print("\(got == want ? "통과" : "실패") | \(name) | 기대 \(want) | 나온 것 \(got)")
+        }
+        /// 실행을 넘어 남는 값 노릇을 하는 메모리 저장소. 쓴 횟수도 센다.
+        final class Box { var saved = LipsHint.Saved(); var writes = 0 }
+        func run(_ box: Box, limit: Int = LipsHint.limit) -> LipsHint {
+            LipsHint(limit: limit, read: { box.saved }, write: { box.saved = $0; box.writes += 1 })
+        }
+        /// 사건을 차례로 넣고 사건마다의 답을 적는다.
+        func play(_ h: inout LipsHint, _ events: [LipsHint.Event]) -> String {
+            events.map { h.handle($0) ? "뜸" : "감춤" }.joined(separator: " ")
+        }
+        func kept(_ box: Box) -> String { "눌러 봄 \(box.saved.done ? "예" : "아니오"), 뜬 실행 \(box.saved.shows)" }
+
+        print("== 조건")
+        var box = Box()
+        var h = run(box)
+        check("처음 실행: 처음 설정 없이 뜸", play(&h, [.launch]), "뜸")
+        check("처음 실행: 한 번 셈", kept(box), "눌러 봄 아니오, 뜬 실행 1")
+        check("누르면 사라짐", play(&h, [.pressed, .mode(.listening), .mode(.off)]), "감춤 감춤 감춤")
+        check("누르면 눌러 봄으로 적음", kept(box), "눌러 봄 예, 뜬 실행 1")
+        h = run(box)
+        check("눌러 본 뒤의 실행: 안 뜸", play(&h, [.launch, .mode(.listening)]), "감춤 감춤")
+
+        box = Box()
+        h = run(box)
+        check("안 누름, 첫 실행", play(&h, [.launch, .mode(.listening), .mode(.off)]), "뜸 뜸 뜸")
+        h = run(box)
+        check("안 누름, 둘째 실행", play(&h, [.launch]), "뜸")
+        check("안 누름, 둘째 실행까지 셈", kept(box), "눌러 봄 아니오, 뜬 실행 2")
+        check("한도를 채운 실행 안에서는 감췄다 다시 보여도 뜸", play(&h, [.character(shown: false), .character(shown: true)]), "감춤 뜸")
+        h = run(box)
+        check("안 누름, 셋째 실행: 안 뜸", play(&h, [.launch, .mode(.listening), .mode(.off)]), "감춤 감춤 감춤")
+        check("안 누름, 셋째 실행: 더 세지 않음", kept(box), "눌러 봄 아니오, 뜬 실행 2")
+
+        box = Box()
+        h = run(box, limit: 3)
+        _ = play(&h, [.launch]); h = run(box, limit: 3); _ = play(&h, [.launch]); h = run(box, limit: 3)
+        check("한도를 3 으로 주면 셋째 실행에도 뜸", play(&h, [.launch]), "뜸")
+        h = run(box, limit: 3)
+        check("한도를 3 으로 주면 넷째 실행에는 안 뜸", play(&h, [.launch]), "감춤")
+
+        box = Box()
+        h = run(box)
+        check("실행 시작 전에는 안 뜸", play(&h, [.mode(.off), .character(shown: true)]), "감춤 감춤")
+        check("실행 시작 전에는 안 셈", kept(box), "눌러 봄 아니오, 뜬 실행 0")
+
+        box = Box()
+        h = run(box)
+        check("처음 설정 창이 떠 있으면 안 뜸", play(&h, [.onboarding(open: true), .launch, .mode(.listening), .mode(.off)]), "감춤 감춤 감춤 감춤")
+        check("처음 설정 창이 떠 있으면 안 셈", kept(box), "눌러 봄 아니오, 뜬 실행 0")
+        check("처음 설정 창이 닫히면 뜸", play(&h, [.onboarding(open: false)]), "뜸")
+        check("처음 설정을 다시 열면 그동안 감추고, 닫으면 다시 뜸", play(&h, [.onboarding(open: true), .onboarding(open: false)]), "감춤 뜸")
+
+        box = Box()
+        h = run(box)
+        check("캐릭터가 숨겨져 있으면 안 뜸", play(&h, [.character(shown: false), .launch]), "감춤 감춤")
+        check("캐릭터가 숨겨져 있으면 안 셈", kept(box), "눌러 봄 아니오, 뜬 실행 0")
+        check("캐릭터를 보이면 뜸", play(&h, [.character(shown: true)]), "뜸")
+
+        box = Box()
+        h = run(box)
+        check("한 실행에 여러 번 뜸", play(&h, [.launch, .character(shown: false), .character(shown: true), .onboarding(open: true), .onboarding(open: false), .mode(.speaking), .mode(.off)]), "뜸 감춤 뜸 감춤 뜸 감춤 뜸")
+        check("한 실행에 여러 번 떠도 한 번만 셈", kept(box), "눌러 봄 아니오, 뜬 실행 1")
+        check("한 실행에 여러 번 떠도 한 번만 씀", "\(box.writes)", "1")
+
+        box = Box()
+        h = run(box)
+        check("처음 설정 중에 누른 것도 눌러 봄", play(&h, [.onboarding(open: true), .launch, .pressed, .onboarding(open: false)]), "감춤 감춤 감춤 감춤")
+        check("처음 설정 중에 누르면 뜬 적 없이 끝", kept(box), "눌러 봄 예, 뜬 실행 0")
+
+        print("== 실제 순서")
+        box = Box()
+        h = run(box)
+        check("(가) 처음 설정을 끝까지: 창 열림, 실행, 듣는 중, 일하는 중, 말하는 중, 듣는 중, 창 닫힘",
+              play(&h, [.onboarding(open: true), .launch, .mode(.listening), .mode(.working), .mode(.speaking), .mode(.listening), .onboarding(open: false)]),
+              "감춤 감춤 감춤 감춤 감춤 감춤 뜸")
+        check("(가) 한 번 셈", kept(box), "눌러 봄 아니오, 뜬 실행 1")
+
+        box = Box()
+        h = run(box)
+        check("(나) 창 닫힘이 일하는 중에 옴: 쉬게 되면 뜸",
+              play(&h, [.onboarding(open: true), .launch, .mode(.listening), .mode(.working), .onboarding(open: false), .mode(.listening)]),
+              "감춤 감춤 감춤 감춤 감춤 뜸")
+        check("(다) 그 뒤 새 일: 접히고 쉬어도 안 뜸", play(&h, [.mode(.working), .mode(.speaking), .mode(.listening), .mode(.off)]), "감춤 감춤 감춤 감춤")
+        check("(다) 접어도 눌러 봄으로 적지 않음", kept(box), "눌러 봄 아니오, 뜬 실행 1")
+        h = run(box)
+        check("(다) 다음 실행에는 뜸", play(&h, [.launch]), "뜸")
+        check("(다) 다음 실행까지 셈", kept(box), "눌러 봄 아니오, 뜬 실행 2")
+
+        box = Box()
+        h = run(box)
+        check("(라) 창 닫힘(일하는 중), 말하는 중, 일하는 중, 듣는 중: 같은 일이라 접지 않음",
+              play(&h, [.onboarding(open: true), .launch, .mode(.listening), .mode(.working), .onboarding(open: false), .mode(.speaking), .mode(.working), .mode(.listening)]),
+              "감춤 감춤 감춤 감춤 감춤 감춤 감춤 뜸")
+
+        box = Box()
+        h = run(box)
+        check("꺼진 채 일을 시작해도(글 칸) 접음", play(&h, [.launch, .mode(.working), .mode(.off)]), "뜸 감춤 감춤")
+        box = Box()
+        h = run(box)
+        check("일 없이 말만 하고 쉬면 다시 뜸", play(&h, [.launch, .mode(.listening), .mode(.speaking), .mode(.listening)]), "뜸 뜸 감춤 뜸")
+        box = Box()
+        h = run(box)
+        check("처음 설정 창이 떠 있는 동안의 일은 접음으로 세지 않음",
+              play(&h, [.onboarding(open: true), .launch, .mode(.working), .mode(.listening), .mode(.working), .mode(.listening), .onboarding(open: false)]),
+              "감춤 감춤 감춤 감춤 감춤 감춤 뜸")
+
+        print("== 자리")
+        // 입술 네모와 말풍선 크기는 실제와 비슷한 값. 화면은 메뉴 막대 아래의 쓸 수 있는 네모.
+        let screen = CGRect(x: 0, y: 0, width: 1440, height: 875)
+        let bubble = CGSize(width: 250, height: 30)
+        func lips(midX: CGFloat) -> CGRect { CGRect(x: midX - 41, y: screen.maxY - 52, width: 82, height: 51) }
+        func spot(_ name: String, _ l: CGRect, _ size: CGSize, in s: CGRect, left: Bool) {
+            let p = LipsHint.place(lips: l, size: size, screen: s)
+            let r = CGRect(origin: p.origin, size: size)
+            check("\(name): 쪽", p.left ? "왼쪽" : "오른쪽", left ? "왼쪽" : "오른쪽")
+            check("\(name): 입술 네모와 안 겹침", r.intersects(l) ? "겹침" : "안 겹침", "안 겹침")
+            check("\(name): 입술의 그쪽 옆에 있음", (left ? r.maxX <= l.minX : r.minX >= l.maxX) ? "예" : "아니오", "예")
+            check("\(name): 화면 안", s.contains(r) ? "안" : "밖", "안")
+            check("\(name): 화면 끝에서 8pt 안쪽", r.minX >= s.minX + 8 && r.maxX <= s.maxX - 8 ? "예" : "아니오", "예")
+            check("\(name): 아래 끝이 입술 아래 끝에서 12pt 위를 넘지 않음", r.minY >= l.minY + LipsHint.tuck ? "예" : "아니오", "예")
+            check("\(name): 위 끝이 입술 위 끝을 넘지 않음", r.maxY <= l.maxY ? "예" : "아니오", "예")
+        }
+        spot("가운데", lips(midX: screen.midX), bubble, in: screen, left: false)
+        spot("오른쪽 끝으로 비킴", lips(midX: screen.maxX - 8 - 41 - 12), bubble, in: screen, left: true)
+        spot("오른쪽이 1pt 모자람", lips(midX: screen.maxX - 41 - LipsHint.gap - 250 - LipsHint.edge + 1), bubble, in: screen, left: true)
+        spot("오른쪽이 꼭 맞음", lips(midX: screen.maxX - 41 - LipsHint.gap - 250 - LipsHint.edge), bubble, in: screen, left: false)
+        spot("왼쪽 끝으로 비킴", lips(midX: screen.minX + 8 + 41 + 12), bubble, in: screen, left: false)
+        spot("키가 큰 말풍선", lips(midX: screen.midX), CGSize(width: 250, height: 38), in: screen, left: false)
+        // 둘째 모니터: 원점이 0 이 아니다.
+        let second = CGRect(x: 1440, y: 200, width: 1920, height: 1055)
+        func lips2(midX: CGFloat) -> CGRect { CGRect(x: midX - 41, y: second.maxY - 52, width: 82, height: 51) }
+        spot("둘째 모니터 가운데", lips2(midX: second.midX), bubble, in: second, left: false)
+        spot("둘째 모니터 오른쪽 끝", lips2(midX: second.maxX - 60), bubble, in: second, left: true)
+        spot("둘째 모니터 왼쪽 끝", lips2(midX: second.minX + 60), bubble, in: second, left: false)
+
+        // 통과해도 맺음 줄은 찍는다. 묶음 스크립트가 이 줄과 실패 줄만 걸러 본다.
+        print("점검 \(checked)개 가운데 실패 \(failed)개")
+        exit(failed == 0 ? 0 : 1)
+    }
 } else {
     let controller = MainActor.assumeIsolated {
         let probe = (value("--do") ?? value("--do-audio").map { _ in "" }).map { Probe(text: $0, dryRun: arguments.contains("--dry-run"), approve: arguments.contains("--approve"),
