@@ -15,6 +15,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// 방금 두뇌에 넘긴 말. 비서가 손을 대면 알약에 시킨 일로 올린다.
     private var asked = ""
     private var proceeding: Task<Void, Never>?
+    /// 다음 차례를 시키려던 것을 거둔다. 알약의 "다음 차례 기다리는 중"도 함께 내린다.
+    private func dropProceeding() {
+        proceeding?.cancel()
+        model.awaitingNext = false
+    }
     /// 멈추라고 할 때까지 되풀이하는 일이 있다. 차례 사이에 쉬는 동안에도 멈출 수 있어야 한다.
     private var keeping: Bool { model.todos.contains { $0.state == "keep" } }
     /// 비서가 일을 하고 있는 중인지. 승인을 기다리는 동안은 대답을 들어야 하니 뺀다.
@@ -472,7 +477,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         reply(false)
         postpone()
         tasks.values.forEach { $0.cancel() }
-        proceeding?.cancel()
+        dropProceeding()
         if busy { stopping = true }
         model.step = "멈췄어요"
         model.doing = ""
@@ -710,13 +715,17 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             model.todos = items
             probe?.log("목록: " + items.map { "\($0.state)=\($0.what.prefix(40))" }.joined(separator: " | "))
         case .proceed(let text, let after):
-            proceeding?.cancel()
+            dropProceeding()
             // 멈춘 뒤에 온 "이어서 하기"는 따르지 않는다. 멈추는 사이 끝나 가던 차례가 보냈을 수 있다.
             if stoppedByUser {
                 probe?.log("정지 뒤에 온 '이어서 하기'를 버림")
                 return
             }
+            // 이제부터 after 초를 재고, 사용자가 맥을 쓰는 중이면 손을 뗄 때까지 더 기다린다. 그 사실을 알약이 곁들일 수 있게 적어 둔다.
+            model.awaitingNext = true
             proceeding = Task {
+                // 거둬진 것이면 새로 걸린 다음 차례의 표시를 건드리지 않는다.
+                defer { if !Task.isCancelled { model.awaitingNext = false } }
                 try? await Task.sleep(for: .seconds(after))
                 // 사용자가 맥을 쓰는 중이면 화면을 빼앗지 않고 손을 뗄 때까지 기다린다.
                 // 기다리는 동안에는 그렇다고 알약에 적는다. 적지 않으면 멈춘 것처럼 보인다.
@@ -901,7 +910,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         speaker.stop()
         reply(false)
         tasks.values.forEach { $0.cancel() }
-        proceeding?.cancel()
+        dropProceeding()
         Task { await op.stopReflex("사용자가 멈춤") }
         stoppedByUser = true
         model.doing = ""
