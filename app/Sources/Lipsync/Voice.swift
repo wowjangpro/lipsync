@@ -18,7 +18,12 @@ final class Voice {
         var groups: [Group] = []
     }
 
-    private static let file = URL(filePath: ProcessInfo.processInfo.environment["LIPSYNC_GUIDES"] ?? Brain.guides.path).appending(path: "voice.json")
+    private nonisolated static let fileName = "voice.json"
+    private static let file = URL(filePath: ProcessInfo.processInfo.environment["LIPSYNC_GUIDES"] ?? Brain.guides.path).appending(path: fileName)
+    /// 그 폴더에 앞서 적어 둔 목소리 기록이 있는지. 점검이 앞 판의 기준이 남았음을 알릴 때 쓴다.
+    nonisolated static func kept(in folder: URL) -> Bool {
+        FileManager.default.fileExists(atPath: folder.appending(path: fileName).path)
+    }
     private static func number(_ key: String, _ fallback: Double) -> Double { ProcessInfo.processInfo.environment[key].flatMap(Double.init) ?? fallback }
     /// 이만큼 일을 시킨 뒤에 주인을 정한다.
     private static let need = Int(number("LIPSYNC_VOICE_AFTER", 20))
