@@ -1422,5 +1422,18 @@ await part('활동: 말이 둘 쌓이면 둘째 차례에도 think 가 다시 �
   check('둘째 말을 받을 때 같은 think 를 한 번 다시 보내고, 첫 차례가 닫힌 뒤 둘째 차례의 시작 알림에서 다시 think', seq(b) === JSON.stringify(['think', 'think', '', 'think', '']), seq(b))
 })
 
+await part('act 의 script 표시와 넣을 글이 앱까지 그대로 감', async () => {
+  const b = await brain('스크립트표시')
+  const TYPED = '{"steps":[{"action":"type","text":"첫 줄\\n둘째 줄"}],"risky":"시험으로 꾸민 위험","script":true}'
+  await b.say(`일 해 줘 ⟦act ${TYPED}⟧`)
+  const sent = b.out().find((m) => m.t === 'call' && m.name === 'act')?.args as { steps?: { text?: string }[]; risky?: string; script?: boolean } | undefined
+  check('script 가 켜진 채로 앱에 감', sent?.script === true, JSON.stringify(sent))
+  check('넣을 글과 risky 는 바뀌지 않음', sent?.steps?.[0]?.text === '첫 줄\n둘째 줄' && sent?.risky === '시험으로 꾸민 위험', JSON.stringify(sent))
+  const plain = await brain('스크립트표시없음')
+  await plain.say(`일 해 줘 ⟦act ${ACT}⟧`)
+  const bare = plain.out().find((m) => m.t === 'call' && m.name === 'act')?.args as { script?: boolean } | undefined
+  check('켜지 않은 act 에는 script 가 붙지 않음', bare !== undefined && bare.script === undefined, JSON.stringify(bare))
+})
+
 console.log(`점검 ${checked}개 가운데 실패 ${failed}개 (${((Date.now() - began) / 1000).toFixed(1)}초)`)
 process.exit(failed ? 1 : 0)

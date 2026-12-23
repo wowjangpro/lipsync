@@ -64,6 +64,8 @@ final class PanelModel: ObservableObject {
     @Published var question: String?
     /// 물음 아래에 보이는 안내. 말로 승인이 안 된 까닭을 알린다.
     @Published var questionNote: String?
+    /// 물음 아래에 따로 보이는 전문. 넣으려는 스크립트 글이다.
+    @Published var questionDetail: String?
     /// 승인 창에서 승인을 앞세울지. 사용자가 바로 그 일을 시켰을 때만 그렇고, 아니면 안전한 쪽인 취소를 앞세운다.
     @Published var favorsApprove = false
     @Published var draft = ""
@@ -232,6 +234,16 @@ struct PanelView: View {
                         if let note = model.questionNote {
                             Text(note).font(.caption).foregroundStyle(.white.opacity(0.8)).fixedSize(horizontal: false, vertical: true)
                         }
+                        if let detail = model.questionDetail {
+                            // 전문은 자르지 않는다. 길면 칸 높이만 막고 굴려 보게 하며, 숨은 줄이 있음을 알린다.
+                            let box = Guard.box(detail)
+                            if box.over { Text("전문 \(box.lines)줄, 굴려서 끝까지 확인").font(.caption).foregroundStyle(.white.opacity(0.8)) }
+                            ScrollView {
+                                Text(detail).font(.system(size: 11, design: .monospaced)).foregroundStyle(.white)
+                                    .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading).padding(6)
+                            }
+                            .frame(height: box.height).background(.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
+                        }
                         // 두 단추가 같은 모양으로 붙어 있으면 잘못 누르기 쉽다. 양 끝으로 떼어 놓고, 눌러도 되는 쪽 하나만 채워서 앞세운다.
                         // 자리는 바꾸지 않는다: 취소는 늘 왼쪽, 승인은 늘 오른쪽. 시스템 단추는 글쇠를 받지 않는 이 창에서 둘 다 회색으로 보여 직접 그린다.
                         HStack(spacing: 8) {
@@ -245,7 +257,7 @@ struct PanelView: View {
                         }
                         .padding(.top, 2)
                     }
-                    if model.todos.count > 1 {
+                    if model.todos.count > 1, model.questionDetail == nil {
                         ForEach(model.todos.suffix(5).indices, id: \.self) { i in
                             let t = model.todos[i]
                             let (icon, label) = switch t.state {

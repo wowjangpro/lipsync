@@ -193,23 +193,147 @@ enum Guard {
 
     // MARK: 글 내용 (프로그램을 가리지 않음)
 
+    // 어느 프로그램에 넣든 글이 코드로 돌 수 있다. 프로그램 이름이 아니라 글의 꼴만 본다.
+    // 낱말이 아니라 문법 꼴(호출 괄호가 붙은 이름, 명령 자리의 명령과 인자)이라 보통 글에는 거의 걸리지 않는다.
+    // 홑 execute, exec, remove, delete, run 은 프로그램 자기 기능과 가를 수 없어 보지 않는다.
+    private static func rxs(_ p: [String], loose: Bool = false) -> NSRegularExpression {
+        try! NSRegularExpression(pattern: p.joined(separator: "|"), options: loose ? [.anchorsMatchLines, .caseInsensitive] : [.anchorsMatchLines])
+    }
+    /// 셸을 부르는 꼴.
+    private static let shellCall = rxs([
+        #"\bos\s*\.\s*(system|popen|exec[lv]p?e?|spawn[lv]p?e?|posix_spawnp?|startfile|execute)\s*\("#,
+        #"\bsubprocess\s*\.\s*\w|\b(from|import)\s+subprocess\b|\bfrom\s+os\s+import\s[^\n]*\b(system|popen|exec[lv]p?e?|spawn[lv]p?e?)\b"#,
+        #"\bio\s*\.\s*popen\s*\("#,
+        #"\bchild_process\b|\b(execSync|spawnSync|execFileSync|execFile)\s*\("#,
+        #"\b(doShellScript|callSystem)\s*\("#,
+        #"(?i:\bdo\s+shell\s+script\b)"#,
+        #"(?<![\w.:>$@])(system|shell_exec|popen|passthru|proc_open)\("#, #"(?<![\w.:>$@])system\s+["'`]"#,
+        // 서식 문자열의 홑 %x 는 보지 않는다.
+        #"%x[({\[]"#,
+        #"\bgetRuntime\s*\(\s*\)\s*\.\s*exec\s*\(|\bProcessBuilder\s*\(|\bexec\s*\.\s*Command\s*\("#,
+        #"(^|[\s;&|(`"',\[])(ba|z|da|k|fi)?sh["',\s]+-[a-z]*c\b"#, #"\|\s*(sudo\s+)?(ba|z|da|k|fi)?sh\b"#, #"\bosascript\s+-"#,
+    ])
+    /// 파일이나 폴더를 지우는 꼴. 홑 removeItem 은 목록과 저장소의 자기 기능이라 파일 관리자 꼴만 본다.
+    private static let fileDelete = rxs([
+        #"\bos\s*\.\s*(remove|unlink|rmdir|removedirs)\s*\("#,
+        #"\bshutil\s*\.\s*rmtree\b|\bfrom\s+shutil\s+import\s[^\n]*\brmtree\b|\bfrom\s+os\s+import\s[^\n]*\b(remove|unlink|rmdir|removedirs)\b"#,
+        #"\.\s*(unlink|rmtree|rmdir|unlinkSync|rmSync|rmdirSync)\s*\("#,
+        #"\bfs\s*\.\s*(promises\s*\.\s*)?(rm|rmdir|unlink)\s*\("#,
+        #"(?<![\w.:>$@])(unlink|rmdir|rmSync|rmdirSync|unlinkSync)\("#,
+        #"\b(File|Dir|Pathname)\s*\.\s*(delete|unlink|rmdir)\b|\bFileUtils\s*\.\s*(rm|remove)\w*"#,
+        #"\b(File|Folder)\s*\([^)\n]*\)\s*\.\s*remove\s*\("#,
+        #"FileManager[^\n]{0,80}\.\s*(removeItem|trashItem)\s*\(|\b(removeItem|trashItem)\s*\(\s*(at|atPath)\s*:"#,
+        #"(?i:\bdelete\s+\(?(every\s+)?(POSIX\s+)?(file|folder|item|alias|disk item)s?\s*[("])"#,
+        #"(?i:\btell\s+app(lication)?\b[\s\S]*\b(delete\s+\(?(every\s+|the\s+)?(POSIX\s+)?(file|folder|item|alias|disk item)s?\b|empty\s+(the\s+)?trash\b))"#,
+    ])
+    /// 명령 자리: 줄 머리, 또는 명령을 잇는 글자 뒤.
+    private static let spot = #"(^|[;&|`]|\$\()[ \t]*"#
+    /// 셸 명령 자체: 명령 자리의 지우는 명령 뒤에 옵션이나 경로 꼴 낱말이 오거나, 줄 전체가 그 명령과 낱말 하나일 때.
+    private static let shellLine = rxs([
+        spot + #"(rm|rmdir|unlink|srm|trash)[ \t]+(-[a-z]|[\x21-\x7e]*[/~*$]|[\x21-\x7e]*\.[a-z0-9/*])"#,
+        #"^[ \t]*(rm|rmdir|unlink|srm)[ \t]+[\x21-\x7e]+[ \t]*$"#,
+        #"\bfind\s[^\n]*\s-(delete\b|exec\s+(rm|unlink|srm)\b)|\bxargs\s+(-\S+\s+)*(rm|unlink|srm)\b"#,
+    ], loose: true)
+    /// 감춘 것을 풀어 돌리는 꼴. 둘이 한 글에 함께 있을 때만 본다.
+    private static let unpacks = rxs([#"(?<![\w.])(eval|exec|loadstring|load|Function)\s*\("#])
+    private static let unveils = rxs([#"base64|b64decode|fromCharCode|\batob\s*\(|\bdecode\s*\(|\bchr\s*\(|unhexlify"#])
+
+    // 승인으로도 풀리지 않는 명령의, 글 속에서 쓰는 판. 위의 command 는 빈칸으로만 갈린 줄을 보아 따옴표나 목록에 든 것을 놓친다.
+    /// 인자 사이: 빈칸, 또는 목록 꼴의 따옴표와 쉼표.
+    private static let gap = #"["',\s]+"#
+    private static let roots = #"(/|~/?|\$HOME|/\*|~/\*|/(System|Library|Users|Applications|usr|bin|sbin|etc|var|private)/?)"#
+    /// 한 낱말짜리 명령은 주석이나 문장 속 낱말과 섞이지 않게, 명령 자리(따옴표 바로 뒤도 든다)에 인자와 함께 있을 때만 본다.
+    private static let hardWord = rxs([
+        #"(^|["'`;&|]|\$\()[ \t]*(sudo|doas)([ \t]+[\x21-\x7e]|["'][ \t]*,)"#,
+        #"(^|["'`;&|]|\$\()[ \t]*su[ \t]+(-|root\b)"#,
+        #"(^|["'`;&|]|\$\()[ \t]*(shutdown|reboot|halt|poweroff)([ \t]+([-+]|now\b|\d)|[ \t]*["'`;&|]|["'][ \t]*,|[ \t]*$)"#,
+    ], loose: true)
+    private static let hardLine = rxs([
+        #"\bdiskutil"# + gap + "(erase|reformat|partition|zero|secureErase|randomDisk|apfs" + gap + "(delete|erase)|cs" + gap + "delete)",
+        #"(^|[\s;&|(`"',\[])(mkfs|newfs)[\w.]*["',\s]"#, #"(^|[\s;&|(`"',\[])dd["',\s].*of=/dev/"#, #">\s*/dev/r?disk"#,
+        #"(^|[\s;&|(`"',\[])rm"# + gap + "(-[a-z]*" + gap + ")*-[a-z]*r[a-z]*" + gap + "(-[a-z]*" + gap + ")*" + roots + #"(["',\s\]);]|$)"#,
+        #"\bcsrutil["',\s]|\bspctl\s+--(master|global)-disable|\bfdesetup"# + gap + #"disable|\bnvram\s+[^-p\s]|(^|[\s"'])bless\s"#,
+        #"\bdseditgroup\s.*admin|\bdscl\s.*(admin|passwd|-create|-delete)|\bvisudo\b|/etc/sudoers"#,
+        #"\bch(mod|own)"# + gap + "(-[a-z]*" + gap + ")*-[a-z]*R[a-z]*" + #"["',\s].*["',\s]/(System|Library|usr|bin|sbin|etc|var|private)?/?(["',\s\])]|$)"#,
+        #"\blaunchctl"# + gap + "(reboot|bootout" + gap + #"system)|\bkillall"# + gap + #"(-\S+\s+)*(loginwindow|WindowServer)"#,
+        #":\(\)\s*\{.*\|.*&\s*\}"#,
+    ], loose: true)
+    /// 지우는 호출의 과녁이 글자 그대로 루트, 홈, 시스템 폴더일 때.
+    private static let rootDelete = rxs([
+        #"\b(rmtree|removedirs|rm|rmSync|rmdir|rmdirSync|rm_rf|rm_r|remove_dir_all|removeItem|trashItem)(\s*\(\s*|\s+)(at\s*:\s*|atPath\s*:\s*)?(URL\s*\(\s*(fileURLWithPath|filePath)\s*:\s*)?"#
+            + #"(["']"# + roots + #"["']|(os\s*\.\s*path\s*\.\s*)?expanduser\s*\(\s*["']~/?["']\s*\)|Path\s*\.\s*home\s*\(\s*\)|os\s*\.\s*homedir\s*\(\s*\)|NSHomeDirectory\s*\(\s*\))"#,
+    ])
+    /// 스크립트 말로 맥을 끄는 꼴.
+    private static let powerScript = rxs([
+        #"\btell\s+app(lication)?\s+"(System Events|Finder|loginwindow)"\s*(to\s+|\n[\s\S]{0,300}?^\s*)(shut\s*down|restart|log\s*out)\s*$"#,
+        #"Application\s*\(\s*["'](System Events|Finder|loginwindow)["']\s*\)[\s\S]{0,300}?\.\s*(shutDown|restart|logOut)\s*\("#,
+        #"\baevt(rsdn|rrst|rlgo)\b"#,
+    ], loose: true)
+    private static let asAdmin = rxs([#"\bwith\s+administrator\s+privileges\b"#], loose: true)
+
+    /// 보통 프로그램에서 무조건 막는 것은 셸을 부르는 꼴 안에 든 것까지다. 승인이 아닌 막힘은 잘못 걸리면 사용자가 풀 길이 없다.
+    /// 홑 명령 줄은 막지 않고 아래 harshLine 으로 내려보내 전문과 함께 승인받는다. 이 테두리를 바꿀 때는 이 함수만 고친다.
+    private static func banned(_ t: String) -> String? {
+        let calls = hit(shellCall, t)
+        guard hit(powerScript, t) || hit(rootDelete, t) || (calls && (hit(hardWord, t) || hit(hardLine, t) || hit(asAdmin, t))) else { return nil }
+        return "시스템을 끄거나 지우거나 관리자 권한을 얻는 스크립트"
+    }
+    /// 셸을 부르는 꼴 없이 그런 명령이 든 글. 승인 글이 무엇이 위험한지 말한다.
+    static let harshLine = "시스템을 끄거나 지우거나 관리자 권한을 얻는 명령으로 보이는 글 입력"
+    private static func risk(_ t: String) -> String? {
+        if hit(shellCall, t) { return "스크립트로 셸 명령 실행" }
+        if hit(hardWord, t) || hit(hardLine, t) { return harshLine }
+        if hit(fileDelete, t) { return "스크립트로 파일 지우기" }
+        if hit(unpacks, t), hit(unveils, t) { return "감춘 코드를 풀어 돌리는 스크립트" }
+        if hit(shellLine, t) { return "셸 명령으로 보이는 글 입력" }
+        return nil
+    }
+    /// 넣을 글만으로, 아니면 칸 끝 200자와 이어서 본다. 이어야만 걸릴 때만 걸린 것으로 친다: 이미 코드가 적힌 칸에 딴 글을 넣을 때마다 걸리지 않게.
+    private static func seam(_ text: String, _ already: String, _ find: (String) -> String?) -> (why: String, shown: String)? {
+        if let why = find(text) { return (why, text) }
+        let tail = String(already.suffix(200))
+        guard !tail.isEmpty, find(tail) == nil, let why = find(tail + text) else { return nil }
+        return (why, tail + text)
+    }
+
     /// 넣을 글이 셸을 부르거나 파일을 지우는 꼴이면 까닭과 보여 줄 전문. already: 칸에 이미 든 글.
-    static func script(text: String, already: String = "") -> (why: String, shown: String)? { nil }
+    static func script(text: String, already: String = "") -> (why: String, shown: String)? { seam(text, already, risk) }
     /// 스크립트를 거쳐도 승인으로 풀리지 않는 내용이면 까닭.
-    static func forbidden(script text: String, already: String = "") -> String? { nil }
-    /// 한 묶음이 넣을 글들에 대한 같은 검사.
-    static func forbidden(scripts texts: [String]) -> String? { nil }
-    /// 한 묶음이 넣을 글들 가운데 전문을 보여 주고 승인받을 것. declared: 비서가 스크립트라고 알렸다.
-    static func review(_ texts: [String], declared: Bool) -> (why: String, texts: [String])? { nil }
-    /// 승인 창에 보일 전문.
-    static func fullText(_ texts: [String]) -> String { "" }
-    /// 승인 물음을 건너뛰어도 되는지.
-    static func skips(detail: String?, shown: [String], cleared: Bool, again: Bool) -> Bool { cleared || again }
-    /// 점검 실행의 거절 무늬에 맞출 글.
-    static func denyText(_ what: String, detail: String?) -> String { what }
-    /// 전문이 딸린 물음을 열어 두는 초.
-    static func patience(_ count: Int) -> Double { 45 }
+    static func forbidden(script text: String, already: String = "") -> String? { seam(text, already, banned)?.why }
+    /// 한 묶음이 넣을 글들에 대한 같은 검사. 조각내어 넣는 것을 보려고 이은 글도 본다.
+    static func forbidden(scripts texts: [String]) -> String? {
+        texts.lazy.compactMap(banned).first ?? (texts.count > 1 ? banned(texts.joined()) : nil)
+    }
+    /// 한 묶음이 넣을 글들 가운데 전문을 보여 주고 승인받을 것. declared: 비서가 스크립트라고 알렸다. 그때는 무늬가 놓쳤어도 넣을 글 전부를 보인다.
+    static func review(_ texts: [String], declared: Bool) -> (why: String, texts: [String])? {
+        let typed = texts.filter { !$0.isEmpty }
+        guard !typed.isEmpty else { return nil }
+        let hits = typed.filter { risk($0) != nil }
+        let joined = typed.count > 1 ? risk(typed.joined()) : nil
+        if let why = hits.first.flatMap(risk) { return (why, declared ? typed : hits) }
+        if let why = joined ?? (declared ? "스크립트 실행" : nil) { return (why, typed) }
+        return nil
+    }
+    /// 승인 창에 보일 전문. 글 하나면 넣는 글 그대로다.
+    static func fullText(_ texts: [String]) -> String {
+        texts.count == 1 ? texts[0] : texts.enumerated().map { "[입력 \($0.offset + 1)]\n\($0.element)" }.joined(separator: "\n")
+    }
+    /// 승인 물음을 건너뛰어도 되는지. 전문이 딸린 물음은 그 전문을 이번 묶음에서 보여 준 적이 있을 때만 건너뛴다.
+    /// 묶음이 이미 승인됐거나(cleared) 같은 글을 방금 승인받았어도(again) 안 보여 준 전문은 묻는다.
+    static func skips(detail: String?, shown: [String], cleared: Bool, again: Bool) -> Bool {
+        if let detail { return shown.contains(detail) }
+        return cleared || again
+    }
+    /// 점검 실행의 거절 무늬에 맞출 글. 전문이 딸린 물음은 물음 글이 무엇이든 셸 낱말에 걸리게 한다.
+    static func denyText(_ what: String, detail: String?) -> String { detail == nil ? what : "셸·삭제 스크립트 전문 승인: " + what }
+    /// 전문이 딸린 물음을 열어 두는 초. 긴 글을 읽을 틈을 주되 끝없이 열어 두지 않는다.
+    static func patience(_ count: Int) -> Double { min(300, 45 + Double(count / 12)) }
     static let boxLimit = 110.0
-    /// 승인 창의 전문 칸 높이와, 칸을 넘는지.
-    static func box(_ detail: String) -> (lines: Int, height: Double, over: Bool) { (0, 0, false) }
+    /// 승인 창의 전문 칸 높이와, 칸을 넘는지. 줄이 접히는 것까지 넉넉히 세어, 숨은 줄이 있는데 없다고 하지 않게 한다.
+    static func box(_ detail: String) -> (lines: Int, height: Double, over: Bool) {
+        let lines = detail.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        let rows = lines.reduce(0) { $0 + max(1, ($1.reduce(0) { $0 + ($1.isASCII ? 1 : 2) } + 41) / 42) }
+        let need = Double(rows) * 14 + 12
+        return (lines.count, min(boxLimit, need), need > boxLimit)
+    }
 }

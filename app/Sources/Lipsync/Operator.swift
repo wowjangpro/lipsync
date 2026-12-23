@@ -11,7 +11,8 @@ final class Operator {
     let elements = Elements()
     /// 승인 창을 띄우고 답을 기다린다.
     /// 승인을 받는다. 둘째 값은 사용자가 바로 이 일을 시켰다고 비서가 알린 것인지: 승인 창에서 어느 단추를 앞세울지에 쓴다.
-    var approve: (String, Bool) async -> Bool = { _, _ in false }
+    /// 셋째는 물음 옆에 따로 보일 전문. 넣을 스크립트 글이 여기에 실린다.
+    var approve: (String, Bool, String?) async -> Bool = { _, _, _ in false }
     /// 이번 조작 묶음에서 비서가 되돌릴 수 없다고 적은 일을 사용자가 직접 시켰는지.
     private var askedByUser = false
     /// 우리 상태 바가 그 점을 가리면 비켜 준다.
@@ -37,6 +38,8 @@ final class Operator {
     private var touched: Display?
     /// 이번 조작 묶음을 사용자가 이미 승인했는지. 한 묶음에 두 번 묻지 않는다.
     private var cleared = false
+    /// 이번 묶음의 승인 창에서 전문으로 보여 준, 넣을 글들. 묶음마다 비운다.
+    private var shown: [String] = []
     /// 이번 묶음에서 사용자가 승인한 것. 결과에 적어 두뇌가 밖으로 나간 것으로 남기게 한다.
     private var approved: [String] = []
     /// 방금 사용자가 승인한, 비서가 스스로 알린 일. 같은 일의 확인 단계에서 다시 묻지 않는 데 쓴다.
@@ -973,12 +976,26 @@ final class Operator {
         onView(view)
         touched = nil
         cleared = false
+        shown = []
         approved = []
         var log: [String] = []
         var failed = false
-        // 모델이 되돌릴 수 없다고 적은 묶음은 하나도 실행하기 전에 승인을 받는다.
-        if let risk = (args["risky"] as? String).flatMap({ $0.isEmpty ? nil : $0 }) {
-            do { try await confirm(risk, said: true); cleared = true } catch let e as Failure {
+        // 넣을 글이 셸을 부르거나 파일을 지우는 꼴이면, 어느 프로그램이든 넣기 전에 전문을 보여 주고 승인받는다. 비서가 스크립트라고 알린 묶음도 같다.
+        // 글 안의 줄바꿈이 곧 실행일 수 있어 넣은 뒤에는 늦다.
+        let typed = steps.filter { $0["action"] as? String == "type" }.compactMap { $0["text"] as? String }
+        let risk = (args["risky"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        let script = Guard.review(typed, declared: args["script"] as? Bool ?? false)
+        if let why = Guard.forbidden(scripts: typed) {
+            log.append("실행하지 않음: 차단됨: \(why)." + Guard.refusal)
+            failed = true
+            steps = []
+        } else if risk != nil || script != nil {
+            // 모델이 되돌릴 수 없다고 적은 묶음은 하나도 실행하기 전에 승인을 받는다.
+            do {
+                try await confirm(risk ?? script?.why ?? "", said: risk != nil, detail: script.map { Guard.fullText($0.texts) })
+                cleared = risk != nil
+                shown = script?.texts ?? []
+            } catch let e as Failure {
                 log.append("실행하지 않음: \(e.localizedDescription)")
                 failed = true
                 steps = []
@@ -1349,9 +1366,15 @@ final class Operator {
             let bundle = front?.bundleIdentifier ?? ""
             if await elements.focusIsSecure() { throw Failure("비밀번호 입력란입니다. 사용자가 직접 입력해야 합니다.") }
             try refuse(Guard.forbidden(text: text, bundle: bundle))
+            // 칸에 이미 든 글은 한 번 읽어 아래 검사들이 같이 쓴다.
+            let already = await elements.focusValue()
+            try refuse(Guard.forbidden(script: text, already: already))
             let around = try await known({ await elements.focusAreas() }, bundle: bundle)
-            try await noCode(Guard.code(text: text, areas: around, bundle: bundle, already: await elements.focusValue()))
-            if let risk = declared ?? Guard.text(text, bundle: bundle) { try await confirm(risk, said: declared != nil) }
+            try await noCode(Guard.code(text: text, areas: around, bundle: bundle, already: already))
+            // 글의 내용이 걸리면 전문과 함께 묻는다. 묶음 머리에서 이미 보여 준 글이면 confirm 이 건너뛴다. 값을 앞세우지 않는다.
+            if let script = Guard.script(text: text, already: already) {
+                try await confirm(declared ?? script.why, said: declared != nil, detail: script.shown)
+            } else if let risk = declared ?? Guard.text(text, bundle: bundle) { try await confirm(risk, said: declared != nil) }
             if !dryRun {
                 try await ready()
                 try await hands.type(text, softBreaks: Guard.isMessenger(bundle), check: guardInput)
@@ -1449,15 +1472,16 @@ final class Operator {
     }
 
     /// said: 비서가 스스로 되돌릴 수 없다고 적은 일이다. 앱의 규칙이 잡아낸 것은 사용자가 시킨 일로 치지 않는다.
-    private func confirm(_ what: String, said: Bool) async throws {
-        if cleared { return }
+    /// detail: 물음 옆에 보일 전문(넣을 스크립트 글). 있으면 그 전문을 보여 준 적이 있을 때만 건너뛰고, 승인을 앞세우지 않는다.
+    private func confirm(_ what: String, said: Bool, detail: String? = nil) async throws {
         // 고르기와 확인 단추, 여러 번에 나눠 하는 한 묶음처럼 조작 여러 번에 걸쳐 끝나는 일은, 비서가 승인받은 글을 그대로 다시 적으면 한 번만 묻는다.
         // 마지막으로 그 글을 쓴 때부터 잰다. 오래 끊겼다가 다시 하는 일은 다시 묻는다.
-        if said, let last = lastApproval, last.what == what, Date().timeIntervalSince(last.at) < 180 {
-            lastApproval = (what, Date())
+        let again = said && lastApproval.map { $0.what == what && Date().timeIntervalSince($0.at) < 180 } ?? false
+        if Guard.skips(detail: detail, shown: shown, cleared: cleared, again: again) {
+            if detail == nil, !cleared { lastApproval = (what, Date()) }
             return
         }
-        guard await approve(what, said && askedByUser && !Guard.pays(what)) else { throw Failure("사용자가 승인하지 않았습니다: \(what). 다시 시도하지 않는다.") }
+        guard await approve(what, detail == nil && said && askedByUser && !Guard.pays(what), detail) else { throw Failure("사용자가 승인하지 않았습니다: \(what). 다시 시도하지 않는다.") }
         approved.append(what)
         if said { lastApproval = (what, Date()) }
         try Task.checkCancellation()
