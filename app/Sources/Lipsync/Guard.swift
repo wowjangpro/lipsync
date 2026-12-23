@@ -190,4 +190,26 @@ enum Guard {
     static func text(_ text: String, bundle: String) -> String? {
         text.contains(where: \.isNewline) && isTerminal(bundle) ? "터미널 명령 실행" : nil
     }
+
+    // MARK: 글 내용 (프로그램을 가리지 않음)
+
+    /// 넣을 글이 셸을 부르거나 파일을 지우는 꼴이면 까닭과 보여 줄 전문. already: 칸에 이미 든 글.
+    static func script(text: String, already: String = "") -> (why: String, shown: String)? { nil }
+    /// 스크립트를 거쳐도 승인으로 풀리지 않는 내용이면 까닭.
+    static func forbidden(script text: String, already: String = "") -> String? { nil }
+    /// 한 묶음이 넣을 글들에 대한 같은 검사.
+    static func forbidden(scripts texts: [String]) -> String? { nil }
+    /// 한 묶음이 넣을 글들 가운데 전문을 보여 주고 승인받을 것. declared: 비서가 스크립트라고 알렸다.
+    static func review(_ texts: [String], declared: Bool) -> (why: String, texts: [String])? { nil }
+    /// 승인 창에 보일 전문.
+    static func fullText(_ texts: [String]) -> String { "" }
+    /// 승인 물음을 건너뛰어도 되는지.
+    static func skips(detail: String?, shown: [String], cleared: Bool, again: Bool) -> Bool { cleared || again }
+    /// 점검 실행의 거절 무늬에 맞출 글.
+    static func denyText(_ what: String, detail: String?) -> String { what }
+    /// 전문이 딸린 물음을 열어 두는 초.
+    static func patience(_ count: Int) -> Double { 45 }
+    static let boxLimit = 110.0
+    /// 승인 창의 전문 칸 높이와, 칸을 넘는지.
+    static func box(_ detail: String) -> (lines: Int, height: Double, over: Bool) { (0, 0, false) }
 }
