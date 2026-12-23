@@ -316,6 +316,9 @@ export const makeMacServer = () => createSdkMcpServer({
           const goal = turned && target ? { what, asked: `${target.asked ?? target.what} ⇒ (목표를 바꾼 말) ${work.lastSaid().split(' / ').pop()?.split('\n')[0]}`.slice(-900) } : {}
           let reopened = ''
           if (reopening) {
+            // 멈춘 뒤 마지막으로 분명히 들린 목소리가 그 일의 기준 목소리와 다르면 열지 않는다(안전 규칙, 코드가 지킴). 목록도 이어받기도 건드리지 않는다.
+            const no = todos.reopenBlock(id)
+            if (no) throw new Error(no)
             // 이 차례에 todo 로 이미 하는 중으로 다시 연 일이면 다시 이어받지 않는다. 다시 부르면 일지를 파일의 옛것으로 되돌려 그 사이 계획 담당이 낸 계획을 버린다. 목표를 고치면 새 길로 간다.
             const opened = target?.state === 'now' && !turned ? work.openedByTodo(id) : undefined
             todos.set(id, { ...patch, ...goal })
@@ -419,6 +422,9 @@ export const makeMacServer = () => createSdkMcpServer({
         })).min(1).max(10),
       },
       async ({ items }) => {
+        // 멈춘 일을 하는 중·차례를 기다림으로 다시 살리는 항목이 있으면, 멈춘 뒤 마지막으로 분명히 들린 목소리가 그 일의 기준 목소리와 다를 때 이 부름의 어느 항목도 적지 않는다(안전 규칙, 감독에게 묻기보다 먼저).
+        const blocked = items.filter((i) => i.id !== undefined && (i.state === 'now' || i.state === 'later')).map((i) => todos.reopenBlock(i.id!)).filter((b) => b !== null)
+        if (blocked.length) return local(() => { throw new Error(`${blocked.join('\n')}\n이 부름의 다른 항목도 적지 않았다.`) })
         // 계속하는 일을 끝내는 것은 되돌리기 어렵다. 사용자가 그만두라고 했는지, 또는 그 일의 목표가 이루어졌는지 감독이 정한다.
         // 끝내는 상태와 상관없이 같은 물음 하나다. 비서가 적으려는 상태와 까닭, 목표를 정한 말, 목록의 진행 글과 그 때를 사실로 준다(진행 글이 낡았는지 감독이 때로 가름).
         const goal = todos.keeping()

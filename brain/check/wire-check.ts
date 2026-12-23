@@ -93,10 +93,10 @@ async function brain(name: string, opts: { home?: string; schedule?: object[]; e
    * 말 하나를 넣는다. 기본은 비서가 받고 그 차례가 끝날 때까지 기다린다.
    * hold: 비서가 받기까지만. ignored: 듣는 담당이 무시하기까지. dropped: 비서에게 가지 않고 두뇌가 쉬게 되기까지(0.5초 더 기다려 비서가 받지 않았는지 봄).
    */
-  async function say(text: string, how: { spoken?: boolean; fromApp?: boolean; halted?: boolean; hold?: boolean; ignored?: boolean; dropped?: boolean; image?: boolean } = {}) {
+  async function say(text: string, how: { spoken?: boolean; fromApp?: boolean; halted?: boolean; hold?: boolean; ignored?: boolean; dropped?: boolean; image?: boolean; extra?: Record<string, unknown> } = {}) {
     const before = { bodies: bodies().length, idles: count('idle') }
     const id = how.spoken ? ++uid : undefined
-    write({ t: 'user', text, screen: how.image ? { ...screen, image: 'AAAA' } : screen, fromApp: how.fromApp === true, ...(how.halted && { halted: true }), ...(id !== undefined && { spoken: true, uid: id }) })
+    write({ t: 'user', text, screen: how.image ? { ...screen, image: 'AAAA' } : screen, fromApp: how.fromApp === true, ...(how.halted && { halted: true }), ...(id !== undefined && { spoken: true, uid: id }), ...how.extra })
     if (how.ignored) {
       // 무시함 뒤에 두뇌가 쉬는 것까지 기다린다. 늦게 온 쉼이 다음 말의 차례 끝으로 세어지지 않게.
       await until(`듣는 담당이 "${text.slice(0, 20)}" 를 무시함`, () => out.some((m) => m.t === 'heard' && m.uid === id && m.heeded === false) && count('idle') > before.idles)
@@ -851,6 +851,106 @@ await part('다음 사용자 말 차례에는 적어 둔 번호가 지워져 kee
   await b.say(`계속해 ${TODO_NOW}`)
   await b.say('계속 반복해 ⟦keep {"id":1}⟧')
   check('다음 차례의 keep 은 다시 판정함(이어받음 줄 둘)', REOPENED(b) === 2 && !b.toolText('keep').includes('todo 로 다시 열 때'), `이어받음 줄 ${REOPENED(b)}개, ${b.toolText('keep')}`)
+})
+
+// ---- 정지 뒤 목소리(항목 2 덧, 설계 stop-voice-design.md) ----
+// 꾸민 앱이 말마다 지금 일의 기준 번호(base)와 기준별 목소리 사실(heard)을 싣는다. 마이크 말은 표(빈 표 포함), 글 칸은 'typed', 앱 소식은 없음.
+
+const MIC = (heard: Record<string, string>, base?: number) => ({ spoken: true, extra: { heard, ...(base !== undefined && { base }) } })
+const TYPED = (base?: number) => ({ extra: { heard: 'typed', ...(base !== undefined && { base }) } })
+const NOTOPEN = '다시 열지 않았다'
+/** 기준 1 로 계속하는 일 [1] 을 시키고 기준 1 로 멈춘 두뇌. */
+async function boundBrain(name: string) {
+  const b = await brain(name)
+  await b.say(`일 해 줘 ${KEEP('시험으로 꾸민 일 하기')}`, TYPED(1))
+  b.write({ t: 'interrupt', base: 1 })
+  await b.sleep(200)
+  return b
+}
+
+await part('정지 뒤 마지막 분명한 목소리가 다름이면 keep 번호로 다시 열지 않음(가릴 수 없는 말이 덮지 않음)', async () => {
+  const b = await boundBrain('목소리막음')
+  await b.say('빨리 잡아.', MIC({ 1: 'other' }))
+  check('목소리 사실은 기록에만 남고 비서 본문에는 싣지 않음', b.errors.some((l) => l.startsWith('정지 뒤 목소리 사실:')) && !b.roleTexts('assistant').some((t) => t.includes('(목소리:')))
+  await b.say('어 그래. ⟦keep {"id":1}⟧', MIC({ 1: 'unsure' }))
+  const text = b.toolText('keep')
+  check('keep 번호의 다시 열기가 막히고 그 까닭(마지막 분명한 목소리)이 돌아옴', text.includes(NOTOPEN) && text.includes('"빨리 잡아."') && text.includes('같은 목소리로 다시 말하거나 글 칸으로 시키면 열린다'), text)
+  check('막았으면 이어받기를 부르지 않음', !b.errors.some((l) => l.startsWith('번호로 다시 연 계속하는 일 1')))
+  const list = await listOf(b)
+  check('막힌 일은 멈춤 그대로', list.includes('[1] 멈춤'), list)
+})
+
+await part('정지 뒤 다름이면 todo 의 now·later 도 막고 그 부름의 다른 항목도 적지 않음, 끝내기 물음 없음', async () => {
+  const b = await brain('목소리todo')
+  await b.say(`일 해 줘 ${KEEP('시험으로 꾸민 일 하기')} ⟦todo {"items":[{"what":"시험으로 둘째 일","state":"now"}]}⟧`, TYPED(1))
+  b.write({ t: 'interrupt', base: 1 })
+  await b.sleep(200)
+  await b.say('빨리 잡아.', MIC({ 1: 'other' }))
+  await b.say('⟦todo {"items":[{"id":1,"state":"now"},{"id":2,"state":"later"},{"what":"시험으로 셋째 일","state":"later"}]}⟧', MIC({ 1: 'unsure' }))
+  const text = b.toolText('todo')
+  check('now 와 later 둘 다 막힘', text.includes(`[1] '시험으로 꾸민 일 하기' 은 ${NOTOPEN}`) && text.includes(`[2] '시험으로 둘째 일' 은 ${NOTOPEN}`) && text.includes('이 부름의 다른 항목도 적지 않았다'), text)
+  check('막힌 부름에는 끝내기 물음이 없음', asks(b).length === 0, `물음 ${asks(b).length}번`)
+  const list = await listOf(b)
+  check('막힌 부름의 어느 항목도 적히지 않음', list.includes('[1] 멈춤') && list.includes('[2] 멈춤') && !list.includes('시험으로 셋째 일'), list)
+  await b.say('⟦todo {"items":[{"id":2,"state":"later"}]}⟧', MIC({ 1: 'unsure' }))
+  check('later 하나만 적어도 막힘', b.toolText('todo').includes(NOTOPEN), b.toolText('todo'))
+})
+
+await part('마지막 분명한 목소리: 같음·글 칸이면 열리고, 앱 소식은 바꾸지 않고, 표에 번호가 없으면 풀림, 멈춤 낱말의 다름은 다름', async () => {
+  const opens = async (name: string, then: (b: Brain) => Promise<void>) => {
+    const b = await boundBrain(name)
+    await b.say('빨리 잡아.', MIC({ 1: 'other' }))
+    await then(b)
+    await b.say('⟦keep {"id":1}⟧', MIC({ 1: 'unsure' }))
+    const open = !b.toolText('keep').includes(NOTOPEN)
+    b.stop()
+    return open
+  }
+  check('다름 뒤 같음이면 열림', await opens('같음', (b) => b.say('다시 시작해 줘', MIC({ 1: 'known' })).then(() => {})))
+  check('다름 뒤 글 칸이면 열림', await opens('글칸', (b) => b.say('계속해', TYPED()).then(() => {})))
+  check('다름 뒤 앱 소식은 바꾸지 않아 막힘', !(await opens('앱소식', (b) => b.say('[앱 알림] 시험으로 꾸민 소식', { fromApp: true }).then(() => {}))))
+  check('다름 뒤 표에 그 번호가 없는 마이크 말(빈 표)이면 풀려 열림', await opens('빈표', (b) => b.say('음', MIC({})).then(() => {})))
+  const h = await boundBrain('멈춤낱말')
+  await h.say('그만해', { halted: true, extra: { heard: { 1: 'other' } } })
+  await h.say('⟦keep {"id":1}⟧', MIC({ 1: 'unsure' }))
+  check('멈춤 낱말 말의 다름도 다름으로 적혀 막힘(글 칸으로 읽지 않음)', h.toolText('keep').includes(NOTOPEN), h.toolText('keep'))
+})
+
+await part('정지 뒤 목소리로 막지 않는 것', async () => {
+  const a = await boundBrain('가릴수없음만')
+  await a.say('어 그래. ⟦keep {"id":1}⟧', MIC({ 1: 'unsure' }))
+  check('가릴 수 없는 말만 온 일은 열림', !a.toolText('keep').includes(NOTOPEN) && a.errors.some((l) => l.startsWith('번호로 다시 연 계속하는 일 1')), a.toolText('keep'))
+  a.stop()
+  const n = await brain('기준없음')
+  await n.say(`일 해 줘 ${KEEP('시험으로 꾸민 일 하기')}`, TYPED())
+  n.write({ t: 'interrupt' })
+  await n.sleep(200)
+  await n.say('빨리 잡아. ⟦keep {"id":1}⟧', MIC({}))
+  check('기준 번호 없이 멈춘 일은 묶이지 않아 열림', !n.toolText('keep').includes(NOTOPEN), n.toolText('keep'))
+  n.stop()
+  const b = await boundBrain('새일')
+  await b.say('빨리 잡아.', MIC({ 1: 'other' }))
+  await b.say(`메모장 열어 줘 ${KEEP('시험으로 꾸민 새 일 하기')}`, MIC({ 1: 'other' }))
+  const fresh = await listOf(b)
+  check('번호 없는 새 keep 은 막지 않음(새 계속하는 일이 목록에 섬)', fresh.includes('멈출 때까지 계속하는 중: 시험으로 꾸민 새 일 하기') && !b.toolText('keep').includes(NOTOPEN), fresh)
+  await b.say('끝났어 ⟦todo {"items":[{"id":1,"state":"done"}]}⟧', MIC({ 1: 'other' }))
+  check('멈춘 일을 완료로 적는 것은 막지 않음', b.toolText('todo').includes('[1] 완료'), b.toolText('todo'))
+})
+
+await part('허락된 다시 열기 뒤 묶음이 풀리고 다시 멈추면 새 기준으로, 이미 묶인 일은 다시 멈춰도 앞 묶음 그대로', async () => {
+  const b = await boundBrain('다시묶음')
+  b.write({ t: 'interrupt', base: 2 })
+  await b.sleep(200)
+  await b.say('빨리 잡아.', MIC({ 1: 'other', 2: 'known' }))
+  await b.say('⟦keep {"id":1}⟧', MIC({ 1: 'unsure', 2: 'unsure' }))
+  check('이미 묶인 일은 다시 멈춰도 앞 기준(1)으로 막힘', b.toolText('keep').includes(NOTOPEN), b.toolText('keep'))
+  await b.say('다시 시작해 줘 ⟦keep {"id":1}⟧', MIC({ 1: 'known', 2: 'known' }))
+  check('같음이면 열림', !b.toolText('keep').includes(NOTOPEN), b.toolText('keep'))
+  b.write({ t: 'interrupt', base: 2 })
+  await b.sleep(200)
+  await b.say('빨리 잡아.', MIC({ 1: 'known', 2: 'other' }))
+  await b.say('⟦keep {"id":1}⟧', MIC({ 1: 'unsure', 2: 'unsure' }))
+  check('다시 멈추면 그때의 기준(2)으로 새로 묶여 막힘', b.toolText('keep').includes(NOTOPEN), b.toolText('keep'))
 })
 
 // ---- 정지 전에 시각이 된 일정 ----
