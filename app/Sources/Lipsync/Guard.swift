@@ -267,6 +267,8 @@ enum Guard {
     /// 인자 없는 낱말 하나가 따옴표에 싸인 것은 값일 수 있다. 셸을 부르는 호출의 첫 인자일 때만 명령으로 본다.
     private static let hardArg = rxs([
         #"\b(system|popen[23]?|run|call|check_output|check_call|getoutput|exec\w*|spawn\w*|execute|doShellScript|callSystem|shell_exec|passthru|capture[23]e?|script)\s*\(?\s*\[?\s*\\?["'`](/[\w./-]*/)?(shutdown|reboot|halt|poweroff)\\?["'`]"#,
+        // 호출 인자 안에서 명령을 잇는 글자 뒤에 놓여 닫는 따옴표로 끝나는 것도 명령이다. 호출 자리 안에서만 본다.
+        #"[;&|][ \t]*(/[\w./-]*/)?(shutdown|reboot|halt|poweroff)[ \t]*\\?["'`]"#,
     ], loose: true)
     private static let hardLine = rxs([
         #"\bdiskutil"# + gap + "(erase|reformat|partition|zero|secureErase|randomDisk|apfs" + gap + "(delete|erase)|cs" + gap + "delete)",

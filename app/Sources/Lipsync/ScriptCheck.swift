@@ -182,6 +182,9 @@ enum ScriptCheck {
             ("로그인 창 죽이기", "killall loginwindow"), ("포크 폭탄", ":(){ :|:& };:"), ("su", "su - root"), ("doas", "doas ls"),
             ("reboot", "reboot -q"), ("halt", "halt -p"), ("poweroff", "poweroff -f"),
         ] { check("막기: 셸 부르기 안의 \(name)", fate("os.system(\"\(cmd)\")"), block) }
+        check("막기: 이어 붙인 명령 뒤의 인자 없는 낱말", fate("os.system(\"ls; reboot\")"), block)
+        check("막기: && 뒤의 인자 없는 낱말", fate("os.execute(\"ls && halt\")"), block)
+        check("호출 밖에서 이어 붙인 낱말은 막지 않음", fate("os.system(\"ls\")\nx = \"a; reboot\""), shell)
         // 셸 부르기와 지우기 꼴 몇 더.
         check("셸 부르기: 실행 환경의 exec", fate("Runtime.getRuntime().exec(\"ls\")"), shell)
         check("셸 부르기: 백틱에 싼 명령을 값으로 받음", fate("files = `ls -la`"), shell)
