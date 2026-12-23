@@ -1007,6 +1007,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func refresh(speaking: Bool) {
         model.hearing = ears.listening
+        model.starting = ears.starting
         model.mode = speaking ? .speaking : busy ? .working : ears.listening ? .listening : .off
         // 메뉴 막대도 같은 입술이다. 꺼지면 빗금, 일하거나 말하는 동안에는 벌린 입.
         let image = switch model.mode {
@@ -1042,6 +1043,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             } else {
                 do {
                     ears.wantsEchoCancelling = filtersSpeakers
+                    // 켜는 동안에는 켜는 중이라고 알약과 읽는 글에 보인다. 끝나면 아래 refresh 가 내린다.
+                    model.starting = true
                     try await ears.start()
                     // 켜는 동안 끄라는 말이 들어와 꺼진 경우에는 화면을 보지 않는다.
                     if ears.listening { _ = try await op.observe() }
