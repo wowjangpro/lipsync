@@ -1720,6 +1720,9 @@ if let path = value("--transcribe") {
         print("점검 \(checked)개 가운데 실패 \(failed)개")
         exit(failed == 0 ? 0 : 1)
     }
+} else if arguments.first == "--script-check" {
+    // 점검: 넣을 글의 내용 검사(셸 부르기, 파일 지우기, 무조건 막기)와 전문 승인의 판정을 화면 없이 센다.
+    ScriptCheck.run()
 } else {
     // 보통 실행. 이 갈래가 아는 옵션 밖의 것이 있으면 뜨지 않고 끝낸다.
     if let bad = Launch.unknown(in: arguments) {
