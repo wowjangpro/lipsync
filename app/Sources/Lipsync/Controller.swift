@@ -12,8 +12,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let model = PanelModel()
     private lazy var watcher = Watcher(elements: op.elements)
     private var askedAt = Date.distantPast
-    /// 방금 두뇌에 넘긴 말. 비서가 손을 대면 알약에 시킨 일로 올린다.
-    private var asked = ""
+    /// 들은 말 가운데 알약에 적을 것과 시킨 일로 올릴 것을 고른다.
+    private var words = HeardWords()
     private var proceeding: Task<Void, Never>?
     /// 다음 차례를 시키려던 것을 거둔다. 알약의 "다음 차례 기다리는 중"도 함께 내린다.
     private func dropProceeding() {
@@ -146,6 +146,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let probe {
             op.dryRun = probe.dryRun
             op.trace = { probe.log("  " + $0) }
+            model.onLine = { probe.log("알약: " + ($0 ?? "없음")) }
             if let after = probe.stopAfter {
                 Task {
                     try? await Task.sleep(for: .seconds(after))
@@ -330,8 +331,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         op.onStep = { [weak self] t in
             guard let self else { return }
             self.model.step = t
-            // 손을 대기 시작했으면 방금 들은 말은 시킨 일이다. 그때부터 알약에 보인다.
-            if !self.asked.isEmpty { (self.model.task, self.asked) = (self.asked, "") }
+            // 손을 대기 시작했으면 받아들인 말은 시킨 일이다. 그때부터 알약에 보인다.
+            if let task = self.words.began() { self.model.task = task }
+            self.model.judging = self.words.judging
         }
         op.onNote = { [weak self] p, text in
             self?.panel.avoid(p)
@@ -373,8 +375,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if !self.busy, !self.keeping { self.voice.taskEnded() }
             guard self.voice.accepts(self.ears.lastClip, text: t, working: self.working, pieces: self.ears.lastPieces, asking: self.answer != nil && self.model.question != nil) else {
                 self.probe?.log("다른 목소리라 넘김: \(t)")
-                // 일하는 중에는 넘긴 말을 알약에 적지 않고 들은 색도 바로 거둔다. 넘긴 말은 설정 창에 남는다.
-                self.model.heard = self.busy ? "" : "(다른 목소리라 넘김) \(t)"
+                // 넘긴 말은 알약에 적지 않고 들은 색도 바로 거둔다. 넘긴 말은 설정 창에 남는다.
+                self.model.heard = ""
                 self.op.release()
                 return
             }
@@ -484,6 +486,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         tasks.values.forEach { $0.cancel() }
         dropProceeding()
         if busy { stopping = true }
+        words.shown()
+        model.judging = false
         model.step = "멈췄어요"
         model.doing = ""
     }
@@ -530,8 +534,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private var lingering: Task<Void, Never>?
 
-    /// 마이크로 들었고 아직 비서에게 한 말인지 가려지지 않은 말들.
-    private var unjudged: [Int: String] = [:]
+    /// 조작 중에 마이크로 들었고 아직 비서에게 한 말인지 가려지지 않은 말들. 받아들여지면 그때 새 말로 센다.
+    private var unjudged: Set<Int> = []
 
     private func askClaude(_ text: String, fromApp: Bool = false, before: String? = nil, rest: TimeInterval? = nil, halted: Bool = false, spoken: Bool = false, voices: String? = nil, heard: Any? = nil) {
         if fromApp, probeTimeUp { resumedAfterStop += 1; probe?.log("정지 뒤에 앱이 스스로 일을 다시 시킴: \(text.prefix(60))") }
@@ -541,23 +545,23 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         askedAt = Date()
-        if !fromApp { asked = text }
         heardCount += 1
         let uid = heardCount
         // 마이크로 들은 말은 주변 소리일 수 있다. 두뇌가 비서에게 한 말로 가렸을 때에야 새 말로 세어, 그 전에는 하던 조작과 빠른 규칙을 끊지 않는다.
         // 멈추라는 말과 글로 넣은 말, 앱이 보낸 소식은 바로 센다. 끊길 조작이 없을 때도 바로 센다.
         let gated = spoken && !fromApp && !halted
         let waits = gated && (busy || op.realtime)
-        if waits { unjudged[uid] = text } else { op.voiceCount += 1 }
+        if waits { unjudged.insert(uid) } else { op.voiceCount += 1 }
         let base = voice.taskBase()
         if fromApp { voice.clear() } else { voice.mark(uid, spoken: spoken) }
         // 가려지지 않은 말은 주변 소리일 수 있다. 알약에 떠 있는 하는 일을 지우지 않는다.
         // 일하던 중이 아니면 지운다. 사용자가 손을 떼기를 기다린다는 글이 일을 시작한 뒤에도 남으면 안 된다.
         if !(waits && busy) { model.step = "" }
-        // 방금 시킨 말은 첫 단계가 오기 전까지 알약에 잠깐 적어 알아들은 것을 보여 준다.
-        if !waits, !fromApp { model.taken = text }
         lastError = ""
         let fresh = !busy
+        // 글로 넣은 말과 멈춘 뒤의 말은 알약에 바로 잠깐 적는다. 마이크로 들은 말은 비서에게 한 말로 가려진 뒤에 적는다.
+        if fromApp { words.shown() } else if let said = words.came(uid, text, gated: gated, fresh: fresh) { model.taken = said }
+        model.judging = words.judging
         // 앱이 스스로 이어 시키는 차례는 방금 나온 답을 지우지 않는다. 답이 뜬 직후에 이어 시키면 읽기도 전에 사라진다.
         appAsked = fromApp
         setBusy(true, clearsReply: !fromApp)
@@ -670,17 +674,17 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             dues[id] = nil
         case .heard(let uid, let heeded, let picked):
             probe?.log("들은 말 \(uid): " + (heeded ? "받아들임" : "무시함"))
-            // 일하는 중에 들린 말은 비서에게 한 말로 가려졌을 때에만 알약에 잠깐 적는다.
-            if let said = unjudged.removeValue(forKey: uid), heeded {
+            if unjudged.remove(uid) != nil, heeded {
                 op.voiceCount += 1
                 model.step = ""
-                // 비서가 읽는 중이라고 이미 적은 말이면 다시 띄우지 않는다.
-                if model.taken != said { model.taken = said }
             }
+            // 들은 말은 비서에게 한 말로 가려졌을 때에만 알약에 잠깐 적는다.
+            if let said = words.judged(uid, heeded: heeded) { model.taken = said }
+            model.judging = words.judging
             voice.verdict(uid, heeded: heeded, picked: picked)
         case .weighing(let uid):
-            // 듣는 담당이 걸러 내지 않아 비서가 읽고 있는 말이다. 비서가 표시 없이 따를 수도 있으니 들었다는 것은 알약에 잠깐 적는다. 하던 조작은 끊지 않는다.
-            if let said = unjudged[uid] { probe?.log("들은 말 \(uid): 비서가 읽는 중"); model.taken = said }
+            // 듣는 담당이 가리지 못해 비서가 읽고 있는 말이다. 관련 없는 말일 수 있어 아직 알약에 적지 않는다. 비서가 받아들이면 heard 가 온다. 하던 조작은 끊지 않는다.
+            if unjudged.contains(uid) { probe?.log("들은 말 \(uid): 비서가 읽는 중") }
         case .permitted(let ok):
             permit?.resume(returning: ok)
             permit = nil
@@ -1009,7 +1013,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !on, !keeping { voice.taskEnded() }
         if !on {
             panel.home()
-            (model.task, asked) = ("", "")
+            words.ended()
+            (model.task, model.judging) = ("", false)
         }
         // 새 일을 시작하면 앞선 답의 말풍선은 치운다. 누를 자리를 가리지 않게 한다.
         if on, clearsReply { model.reply = "" }
