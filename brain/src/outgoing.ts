@@ -87,5 +87,5 @@ export function carries(raw: string, said: string): { host: string; why: string 
   const longest = Math.max(0, ...url.pathname.split('/').map((p) => p.length))
   if (load.length <= 80 && longest <= 120) return null
   if (said.toLowerCase().includes(url.hostname.toLowerCase()) || trusted().includes(url.hostname)) return null
-  return { host: url.hostname, why: `${url.hostname} 에 ${Math.max(load.length, longest)}자짜리 값을 실은 주소를 엽니다. 사용자가 말한 적 없는 사이트입니다` }
+  return { host: url.hostname, why: `말씀하신 적 없는 사이트 ${url.hostname} 에 ${Math.max(load.length, longest)}자짜리 값을 실은 주소를 열까요?` }
 }

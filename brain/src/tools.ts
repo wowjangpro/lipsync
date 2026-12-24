@@ -61,11 +61,11 @@ export function whenForgotten(f: typeof onForget) {
 
 /** 값을 실은 주소를 사용자가 말한 적 없는 사이트로 여는 조작이면, 모델이 적지 않았어도 승인을 받게 한다. */
 function netted(args: unknown): { args: unknown; hosts: string[] } {
-  const a = args as { steps?: Step[]; risky?: string; if_yes?: string }
+  const a = args as { steps?: Step[]; risky?: string }
   const caught = (a.steps ?? []).filter((s) => s.action === 'open_url' && s.url).map((s) => outgoing.carries(s.url!, work.saidText())).filter((c) => c !== null)
   if (!caught.length) return { args, hosts: [] }
   // 모델이 적지 않은 위험을 앱이 잡아낸 것이니 사용자가 시킨 일로 치지 않는다.
-  return { args: { ...a, asked: false, risky: [a.risky, ...caught.map((c) => c.why)].filter(Boolean).join(' / '), if_yes: [a.if_yes, '주소에 실린 값이 그 사이트로 전송됩니다.'].filter(Boolean).join(' ') }, hosts: caught.map((c) => c.host) }
+  return { args: { ...a, asked: false, risky: [a.risky, ...caught.map((c) => c.why)].filter(Boolean).join(' / ') }, hosts: caught.map((c) => c.host) }
 }
 
 async function forward(name: AppTool, raw: unknown) {
@@ -152,10 +152,8 @@ export const makeMacServer = () => createSdkMcpServer({
       '맥을 조작한다. steps 를 순서대로 실행하고 단계별 결과와 새 화면을 돌려준다. 한 단계가 실패하면 거기서 멈춘다.',
       {
         steps: z.array(step).min(1).max(20),
-        risky: z.string().max(120).describe('이 조작이 되돌릴 수 없는 일을 하면 무엇이 일어나는지 한국어로 한 줄: 다른 사람에게 보내기나 게시, 지우기, 값 치르기, 모아 둔 것(돈, 재화, 아이템, 횟수)을 써서 없애기. 앱이 실행 전에 사용자에게 승인을 받는다. 그런 일이 없거나, 사용자가 이번 일에서 그 범위를 이미 허락했으면 빈 글. 승인받은 일이 조작 여러 번에 걸쳐 끝나면(확인 단추, 나눠서 하는 한 묶음) 남은 조작에도 승인받은 글을 글자 그대로 다시 적는다. 방금 승인받은 것과 같은 글이면 앱이 다시 묻지 않고, 비워 두면 앱이 단추 이름만 보고 한 번 더 묻는다. 승인받은 범위(개수, 횟수, 쓰는 양)를 넘는 일에는 새 글을 적어 다시 승인받는다'),
-        if_yes: z.string().max(100).optional().describe('risky 를 적었을 때 함께 적는다. 사용자가 승인하면 실제로 무슨 일이 일어나는지 한국어로 한 문장. 누구에게 무엇이 가는지, 무엇이 몇 개 지워지는지, 얼마가 나가는지, 되돌릴 수 있는지. 사용자는 화면을 보지 않고 이 글만 보고 정할 수도 있다. 화면에서 확인한 것만 적는다'),
-        if_no: z.string().max(100).optional().describe('risky 를 적었을 때 함께 적는다. 취소하면 어떻게 되는지 한국어로 한 문장. 지금까지 한 것이 어떤 상태로 남는지(예: 초안으로 남음), 시킨 일이 거기서 멈추는지 다른 길로 이어지는지'),
-        script: z.boolean().optional().describe('이 묶음이 넣는 글이 코드로 돌아가고, 그 코드가 셸 명령을 돌리거나 파일이나 폴더를 지우면 true. 어느 프로그램의 스크립트 창이든 같다. 앱이 넣기 전에 이 묶음이 넣을 글 전문을 사용자에게 보여 주고 승인을 받는다. 전문은 앱이 steps 의 text 에서 꺼내므로 risky 에 옮겨 적지 않고, risky 에는 무슨 일이 일어나는지 한 줄만 적는다'),
+        risky: z.string().max(120).describe('이 조작이 되돌릴 수 없는 일을 하면 사용자에게 물을 말을 한국어 물음 한 문장으로 적는다: 다른 사람에게 보내기나 게시, 지우기, 값 치르기, 모아 둔 것(돈, 재화, 아이템, 횟수)을 써서 없애기. 앱이 이 문장을 그대로 승인 창에 보이고 실행 전에 승인을 받는다. 누구에게, 무엇을, 몇 개를, 얼마를 어떻게 하는지가 들어가게 사람이 묻듯이 쓴다(예: "김민수 님에게 이 메일을 보낼까요?", "#공지 채널에 이 글을 올릴까요?", "메모 3개를 지울까요?", "9,900원을 결제할까요?"). "실행할까요?", "클릭할까요?"처럼 무엇인지 알 수 없는 물음이나 단추 이름만 적은 글은 쓰지 않는다. 화면에서 확인한 것만 적고, 까닭이나 승인·취소 뒤의 일을 길게 덧붙이지 않는다. 찾기, 열기, 보기처럼 되돌릴 수 있는 일에는 적지 않는다. 그런 일이 없거나, 사용자가 이번 일에서 그 범위를 이미 허락했으면 빈 글. 승인받은 일이 조작 여러 번에 걸쳐 끝나면(확인 단추, 나눠서 하는 한 묶음) 남은 조작에도 승인받은 글을 글자 그대로 다시 적는다. 방금 승인받은 것과 같은 글이면 앱이 다시 묻지 않고, 비워 두면 앱이 단추 이름만 보고 한 번 더 묻는다. 승인받은 범위(개수, 횟수, 쓰는 양)를 넘는 일에는 새 글을 적어 다시 승인받는다'),
+        script: z.boolean().optional().describe('이 묶음이 넣는 글이 코드로 돌아가고, 그 코드가 셸 명령을 돌리거나 파일이나 폴더를 지우면 true. 어느 프로그램의 스크립트 창이든 같다. 앱이 넣기 전에 이 묶음이 넣을 글 전문을 사용자에게 보여 주고 승인을 받는다. 전문은 앱이 steps 의 text 에서 꺼내므로 risky 에 옮겨 적지 않고, risky 에는 무엇을 하려는지 물음 한 문장만 적는다'),
         asked: z.boolean().optional().describe('risky 를 적었을 때만 쓴다. 사용자가 이번에 바로 이 일을 하라고 시켰으면 true(예: "이 메일 보내 줘"라는 말에 보내기). 다른 일을 하다가 하게 된 것이거나, 시킨 범위에 드는지 확실하지 않으면 false. 승인 창에서 승인과 취소 가운데 어느 쪽을 앞세울지에만 쓰이고, 승인은 그대로 받는다'),
         why: z.string().max(120).optional().describe('이 조작으로 무엇을 이루려는지 한 줄. 뻔한 조작이면 비운다. 감독이 당신의 뜻을 알 수 있게 한다'),
         seen: z.array(z.string().max(80)).max(8).optional().describe('계획에 없는데 화면에서 새로 본 할 것, 또는 계획이 화면과 어긋난 것. 계획 담당에게 넘어간다. 없으면 비운다'),

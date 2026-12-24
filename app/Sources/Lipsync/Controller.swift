@@ -901,8 +901,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         let late = d.late > 300 ? " \(Int(d.late / 60))분 늦었습니다." : ""
                         if !busy, answer == nil {
                             // 사용자가 잡아 둔 일정이다. 시작하는 쪽을 앞세운다.
-                            let a = Ask(what: "일정 시간입니다.\(late) \(d.what)", asked: true, why: "걸어 둔 일정의 시간이 됐습니다.",
-                                        yes: "지금 바로 시작합니다. 마우스와 키보드를 비서가 씁니다.", no: "지금은 시작하지 않습니다. 맥에서 손을 떼시면 그때 시작합니다.")
+                            let a = Ask(what: "일정 시간입니다.\(late) '\(d.what)' 지금 시작할까요?", asked: true)
                             if await ask(a) { waitsForUser = false }
                         } else {
                             announce("급한 일정 시간입니다.\(late) \(d.what). 하던 일이 끝나면 시작합니다.")
@@ -952,7 +951,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// 전문(detail)은 물음 옆에 따로 보인다. 소리로 읽지 않고 감독에게도 가지 않는다.
     private func ask(_ a: Ask) async -> Bool {
         let (what, asked, detail) = (a.what, a.asked, a.detail)
-        let rows = a.rows(task: model.task)
+        let rows = a.rows
+        probe?.log("  승인 창 | \(a.question)")
         if let probe { rows.forEach { probe.log("  승인 창 | \($0.head): \($0.body)") } }
         // 일정으로 시작한 일이면 사용자가 자리에 없을 수 있다. 일정을 걸 때 미리 허락한 범위 안인지 감독이 먼저 본다.
         // 전문이 딸린 물음은 감독이 내용을 모르므로 미리 허락으로 넘기지 않는다.
@@ -989,6 +989,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         model.questionRows = rows
         model.questionWait = Int(a.patience)
         model.question = what
+        model.questionTitle = a.question
         // 점검 실행에서는 물음을 소리로 읽지 않는다. 전문은 읽지 않는다.
         if speaks, probe == nil { speaker.say(a.spoken) }
         probeAnswers = scripted.map { item in
@@ -1020,6 +1021,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         model.questionNote = nil
         model.questionDetail = nil
         model.questionRows = []
+        model.questionTitle = ""
         approval.closed()
         probeAnswers.forEach { $0.cancel() }
         probeAnswers = []

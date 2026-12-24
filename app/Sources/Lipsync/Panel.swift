@@ -73,6 +73,8 @@ final class PanelModel: ObservableObject {
     @Published var questionDetail: String?
     /// 물음 아래의 설명. 어디서 왜 하는지, 승인하거나 취소하면 어떻게 되는지.
     @Published var questionRows: [Ask.Row] = []
+    /// 승인 창에 보일 물음 한 문장. question 은 같은 일인지 견주는 데 쓰는 글이라 따로 둔다.
+    @Published var questionTitle = ""
     /// 답을 기다리는 초. 지나면 취소로 본다.
     @Published var questionWait = 45
     /// 승인 창에서 승인을 앞세울지. 사용자가 바로 그 일을 시켰을 때만 그렇고, 아니면 안전한 쪽인 취소를 앞세운다.
@@ -241,7 +243,7 @@ struct PanelView: View {
             if model.question != nil || model.todos.count > 1 {
                 VStack(alignment: .leading, spacing: 6) {
                     if let q = model.question {
-                        Text("실행할까요? \(q)").font(.system(size: 13, weight: .semibold)).foregroundStyle(.white).fixedSize(horizontal: false, vertical: true)
+                        Text(model.questionTitle.isEmpty ? Ask(what: q).question : model.questionTitle).font(.system(size: 13, weight: .semibold)).foregroundStyle(.white).fixedSize(horizontal: false, vertical: true)
                         ForEach(model.questionRows, id: \.head) { r in
                             HStack(alignment: .firstTextBaseline, spacing: 8) {
                                 Text(r.head).foregroundStyle(.white.opacity(0.6)).frame(width: 52, alignment: .leading)

@@ -734,11 +734,24 @@ if let path = value("--transcribe") {
     print(Brain.node(home: arguments.count > 1 ? URL(filePath: arguments[1]) : URL(filePath: NSHomeDirectory())) ?? "없음")
 } else if arguments.first == "--guard" {
     // 막는 규칙만 확인한다: --guard click|text|key <글> <묶음 ID>
+    // 지금 초점이 있는 칸의 역할과 이름을 찍는다: --guard focus <기다릴 초>. 아무것도 누르지 않는다.
+    if arguments[safe: 1] == "focus" {
+        Task {
+            try? await Task.sleep(for: .seconds(Double(arguments[safe: 2] ?? "") ?? 0))
+            let labels = await Elements().focusLabels()
+            print(labels.isEmpty ? "초점이 있는 칸을 읽지 못함" : labels.joined(separator: " | "))
+            print(Guard.searching(labels) ? "검색 칸으로 봄" : "검색 칸으로 보지 않음")
+            exit(0)
+        }
+        RunLoop.main.run()
+    }
     let (kind, text, bundle) = (arguments[safe: 1] ?? "", arguments[safe: 2] ?? "", arguments[safe: 3] ?? "")
     func picked(_ i: Int) -> [String]? { arguments[safe: i] == "?" ? nil : [arguments[safe: i] ?? ""] }
     let why = switch kind {
     case "click": Guard.forbidden(click: [text], bundle: bundle)
     case "key": Guard.forbidden(key: Set(text.split(separator: "+").map(String.init)), bundle: bundle)
+    // 승인을 묻는 글쇠인지: --guard ask-key <조합> <묶음> <초점 칸의 역할이나 이름>…
+    case "ask-key": Guard.key(Set(text.split(separator: "+").map(String.init)), bundle: bundle, focus: Array(arguments.dropFirst(4)))
     // 비서를 부른 말로 보는지: --guard name <말> <이름>
     case "name": Phrases.callsMe(text, name: bundle) ? nil : "부른 말이 아님"
     // 명령과 코드 실행을 막는 규칙: 넷째 값은 그 자리를 품은 웹 영역의 주소("url:…")나 창의 제목("win:…").
@@ -1127,7 +1140,7 @@ if let path = value("--transcribe") {
             var got: [String] = []
             m.onAnswer = { got.append($0 ? "승인" : "취소") }
             m.favorsApprove = CommandLine.arguments.contains("--asked")
-            m.questionRows = Ask(what: "'보내기' 누르기", app: "Mail", window: "회의 일정", caught: true).rows(task: "메일 보내 줘")
+            m.questionTitle = Ask(what: "'보내기' 누르기", app: "Mail").question
             m.question = "'보내기' 누르기"
             try? await Task.sleep(for: .seconds(1))
             let t = Process()
@@ -1286,7 +1299,7 @@ if let path = value("--transcribe") {
         m.todos = [("쿠키런 크럼블 계속 하기", "keep", "")]
         await shot("6e-keep-rest")
         m.todos = []; m.mode = .working; m.task = "크롬에서 오늘 날씨 찾아 줘"
-        m.questionRows = Ask(what: "'보내기' 누르기", app: "Mail", window: "회의 일정", caught: true).rows(task: "메일 보내 줘")
+        m.questionTitle = Ask(what: "'보내기' 누르기", app: "Mail").question
         m.question = "'보내기' 누르기"
         await shot("7-question")
         let s = panel.solid
@@ -1520,26 +1533,24 @@ if let path = value("--transcribe") {
             if got != want { failed += 1 }
             print("\(got == want ? "통과" : "실패") | \(name) | 기대 \(want) | 나온 것 \(got)")
         }
-        func text(_ a: Ask, _ task: String = "") -> String { a.rows(task: task).map { "\($0.head)=\($0.body)" }.joined(separator: " / ") }
-        func yes(_ what: String) -> String { Ask(what: what).rows(task: "").first { $0.head == "승인하면" }?.body ?? "없음" }
-        let stay = "취소하면=이 조작은 하지 않습니다. 지금까지 한 것은 그대로 남습니다."
-        check("앱이 단추 이름만 보고 잡은 일", text(Ask(what: "'보내기' 누르기", app: "Slack", window: "공지", caught: true), "공지 올려 줘"),
-              "어디서=Slack · 공지 / 시킨 일=공지 올려 줘 / 묻는 까닭=되돌릴 수 없는 일일 수 있어 앱이 확인합니다. / 승인하면=내용이 바로 나갑니다. 되돌리지 못할 수 있습니다. / " + stay)
-        check("비서가 적은 설명을 그대로 보임", text(Ask(what: "메일 보내기", app: "Mail", window: "Mail", why: "일정을 알리려고", yes: "김 대리에게 전송됩니다", no: "초안으로 남습니다"), "메일 보내 줘"),
-              "어디서=Mail / 왜=일정을 알리려고 / 승인하면=김 대리에게 전송됩니다 / 취소하면=초안으로 남습니다")
-        check("아는 것이 없어도 결과 두 줄은 보임", text(Ask(what: "스크립트 실행")), "승인하면=바로 실행합니다. 되돌리지 못할 수 있습니다. / " + stay)
-        check("지우기", yes("파일을 휴지통으로 옮기기"), "바로 지웁니다. 되돌리지 못할 수 있습니다.")
-        check("보내기 단축키", yes("보내기 단축키 누르기"), "내용이 바로 나갑니다. 되돌리지 못할 수 있습니다.")
-        check("값 치르기", yes("'₩9,900 결제' 누르기"), "값을 치르는 단계로 바로 넘어갑니다. 되돌리지 못할 수 있습니다.")
-        check("전문이 딸린 물음", Ask(what: "스크립트 실행", detail: "ls").rows(task: "").first?.body ?? "", "아래 글을 그대로 넣습니다. 그 안의 명령이 실제로 실행될 수 있습니다.")
-        check("소리로 읽는 물음에 프로그램이 들어감", Ask(what: "'보내기' 누르기", app: "Slack").spoken, "Slack에서 '보내기' 누르기, 실행할까요?")
+        check("앱이 단추 이름을 보고 잡은 일", Ask(what: "'보내기' 누르기", app: "Mail").question, "Mail에서 '보내기' 버튼을 누를까요?")
+        check("메신저에서 누르는 Return", Ask(what: "메시지 보내기", app: "Slack").question, "Slack에서 메시지를 보낼까요?")
+        check("보내기 단축키", Ask(what: "보내기 단축키 누르기", app: "Mail").question, "Mail에서 보내기 단축키를 누를까요?")
+        check("휴지통", Ask(what: "파일을 휴지통으로 옮기기", app: "Finder").question, "고른 파일을 휴지통으로 옮길까요?")
+        check("값 치르기 단추", Ask(what: "'₩9,900 결제' 누르기").question, "'₩9,900 결제' 버튼을 누를까요?")
+        check("비서가 물음으로 적은 글은 그대로", Ask(what: "김 대리에게 이 메일을 보낼까요?", app: "Mail").question, "김 대리에게 이 메일을 보낼까요?")
+        check("물음이 아닌 글에는 물음만 붙임", Ask(what: "메모 1개를 지웁니다").question, "메모 1개를 지웁니다. 진행할까요?")
+        check("이름으로 끝나는 글", Ask(what: "스크립트 실행").question, "스크립트 실행, 진행할까요?")
+        check("보통 물음에는 덧붙는 줄이 없음", "\(Ask(what: "메시지 보내기", app: "Slack").rows.count)", "0")
+        check("전문이 딸린 물음", Ask(what: "스크립트 실행", detail: "ls").rows.first?.body ?? "", "아래 글을 그대로 넣습니다. 그 안의 명령이 실제로 실행될 수 있습니다.")
+        check("소리로 읽는 물음", Ask(what: "'보내기' 누르기", app: "Slack").spoken, "Slack에서 '보내기' 버튼을 누를까요?")
 
         // 비서가 적을 수 있는 가장 긴 글(두뇌의 도구 뜻풀이가 막는 길이)과 전문, 안내까지 모두 붙은 창.
         func long(_ n: Int) -> String { String(String(repeating: "가나다라 마바사아 ", count: n).prefix(n)) }
         @MainActor func height(_ a: Ask, note: Bool, save: String? = nil) -> CGFloat {
             let m = PanelModel()
             m.mode = .working; m.hearing = true; m.task = "메일 보내 줘"
-            m.questionRows = a.rows(task: m.task); m.questionDetail = a.detail; m.question = a.what
+            m.questionRows = a.rows; m.questionTitle = a.question; m.questionDetail = a.detail; m.question = a.what
             if note { m.questionNote = Approval.guide }
             let v = NSHostingView(rootView: PanelView(model: m, wave: Wave()))
             let w = NSWindow(contentRect: CGRect(origin: .zero, size: StatusPanel.size), styleMask: .borderless, backing: .buffered, defer: false)
@@ -1556,10 +1567,10 @@ if let path = value("--transcribe") {
             return m.solid.height
         }
         let dir = arguments.dropFirst().first
-        let usual = height(Ask(what: "'보내기' 누르기", app: "Slack", window: "공지", caught: true), note: false, save: dir.map { $0 + "/ask-usual.png" })
-        let most = height(Ask(what: long(120), detail: long(3000), app: "Google Chrome", window: long(80), why: long(120), yes: long(100), no: long(100), caught: true), note: true, save: dir.map { $0 + "/ask-most.png" })
+        let usual = height(Ask(what: "'보내기' 누르기", app: "Slack"), note: false, save: dir.map { $0 + "/ask-usual.png" })
+        let most = height(Ask(what: long(120), detail: long(3000), app: "Google Chrome"), note: true, save: dir.map { $0 + "/ask-most.png" })
         print("높이: 보통 \(Int(usual)), 가장 긴 것 \(Int(most)), 창 \(Int(StatusPanel.size.height))")
-        check("높이를 쟀음", usual > 100 && most > usual ? "예" : "아니오", "예")
+        check("높이를 쟀음", usual > 60 && most > usual ? "예" : "아니오", "예")
         check("가장 길어도 창 안에 듦", most <= StatusPanel.size.height ? "예" : "아니오", "예")
         print("점검 \(checked)개 가운데 실패 \(failed)개")
         exit(failed == 0 ? 0 : 1)
