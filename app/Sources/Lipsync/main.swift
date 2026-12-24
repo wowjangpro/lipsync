@@ -1561,6 +1561,23 @@ if let path = value("--transcribe") {
         check("이름에 research 가 든 한 줄 칸", enter("AXTextField", "research"), "물음")
         check("초점을 읽지 못함", enter(), "물음")
 
+        // 바로 시킨 일은 묻지 않는다. 잃는 일, 전문이 딸린 물음, 일정으로 시작한 일은 시킨 일이어도 묻는다.
+        func ordered(_ what: String, asked: Bool = true, harmless: Bool = true, detail: String? = nil, scheduled: Bool = false) -> String {
+            Guard.ordered(what, asked: asked, harmless: harmless, detail: detail, scheduled: scheduled) ? "묻지 않음" : "물음"
+        }
+        check("시킨 메시지 보내기", ordered("김민수 님에게 이 메시지를 보낼까요?"), "묻지 않음")
+        check("시킨 등록", ordered("이 일정을 등록할까요?"), "묻지 않음")
+        check("시킨 일의 보내기 단추", ordered("'보내기' 누르기"), "묻지 않음")
+        check("시킨 일의 보내기 단축키", ordered("보내기 단축키 누르기"), "묻지 않음")
+        check("시키지 않은 보내기", ordered("김민수 님에게 이 메시지를 보낼까요?", asked: false), "물음")
+        check("비서가 잃는 것이 있다고 본 일", ordered("이 설정으로 바꿀까요?", harmless: false), "물음")
+        check("일정으로 시작한 일", ordered("이 메시지를 보낼까요?", scheduled: true), "물음")
+        check("전문이 딸린 일", ordered("이 글을 넣을까요?", detail: "ls"), "물음")
+        for what in ["메모 3개를 지울까요?", "'삭제' 누르기", "기존 파일을 덮어쓸까요?", "9,900원을 보낼까요?", "'결제하기' 누르기", "'Delete' 누르기", "터미널 명령 실행", "파일을 휴지통으로 옮기기", "이 폴더의 권한을 바꿀까요?"] {
+            check("시켰어도 묻는 일: \(what)", ordered(what), "물음")
+        }
+        check("보내기와 삭제가 함께 걸리면 삭제를 앞세움", Guard.click(names: ["보내기", "삭제"], bundle: "com.apple.mail") ?? "없음", "'삭제' 누르기")
+
         // 비서가 적을 수 있는 가장 긴 글(두뇌의 도구 뜻풀이가 막는 길이)과 전문, 안내까지 모두 붙은 창.
         func long(_ n: Int) -> String { String(String(repeating: "가나다라 마바사아 ", count: n).prefix(n)) }
         @MainActor func height(_ a: Ask, note: Bool, save: String? = nil) -> CGFloat {

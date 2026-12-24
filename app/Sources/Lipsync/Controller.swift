@@ -357,6 +357,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             MainActor.assumeIsolated { self?.screensChanged() }
         }
         op.approve = { [weak self] in await self?.ask($0) ?? false }
+        op.scheduled = { [weak self] in self?.running != nil }
         op.clearWay = { [weak self] p in self?.panel.avoid(p) }
         op.onPoint = { [weak self] p in
             self?.ring.show(at: p)
