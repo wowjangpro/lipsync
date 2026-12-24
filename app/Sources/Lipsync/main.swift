@@ -1550,6 +1550,17 @@ if let path = value("--transcribe") {
         check("전문이 딸린 물음", Ask(what: "스크립트 실행", detail: "ls").rows.first?.body ?? "", "아래 글을 그대로 넣습니다. 그 안의 명령이 실제로 실행될 수 있습니다.")
         check("소리로 읽는 물음", Ask(what: "'보내기' 누르기", app: "Slack").spoken, "Slack에서 '보내기' 버튼을 누를까요?")
 
+        // 메신저에서 누르는 Return: 검색 칸과 목록에서는 묻지 않고, 글을 써서 보내는 칸에서는 이름에 무엇이 들어 있든 묻는다.
+        func enter(_ focus: String...) -> String { Guard.key(["return"], bundle: "com.tinyspeck.slackmacgap", focus: focus) == nil ? "묻지 않음" : "물음" }
+        check("Slack 의 검색 칸", enter("AXComboBox", "질문"), "묻지 않음")
+        check("카카오톡의 검색 칸", enter("AXTextField", "AXSearchField"), "묻지 않음")
+        check("대화 목록", enter("AXTable"), "묻지 않음")
+        check("메시지 칸", enter("AXTextArea", "공지에 메시지 보내기"), "물음")
+        check("이름에 찾기가 든 대화방의 글 칸", enter("AXTextArea", "맛집 찾기 모임"), "물음")
+        check("부모 이름이 검색인 글 칸", enter("AXTextArea", "AXScrollArea", "검색"), "물음")
+        check("이름에 research 가 든 한 줄 칸", enter("AXTextField", "research"), "물음")
+        check("초점을 읽지 못함", enter(), "물음")
+
         // 비서가 적을 수 있는 가장 긴 글(두뇌의 도구 뜻풀이가 막는 길이)과 전문, 안내까지 모두 붙은 창.
         func long(_ n: Int) -> String { String(String(repeating: "가나다라 마바사아 ", count: n).prefix(n)) }
         @MainActor func height(_ a: Ask, note: Bool, save: String? = nil) -> CGFloat {

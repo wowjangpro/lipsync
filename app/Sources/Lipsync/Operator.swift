@@ -15,7 +15,6 @@ final class Operator {
     var approve: (Ask) async -> Bool = { _ in false }
     /// 이번 조작 묶음에서 비서가 되돌릴 수 없다고 적은 일을 사용자가 직접 시켰는지.
     private var askedByUser = false
-    /// 비서가 이번 묶음에 적은 까닭, 승인하면 되는 일, 취소하면 되는 일.
     /// 우리 상태 바가 그 점을 가리면 비켜 준다.
     var clearWay: (CGPoint) -> Void = { _ in }
     /// 점검 실행에서 단계별 시간을 남긴다.

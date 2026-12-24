@@ -181,7 +181,10 @@ enum Guard {
         // Slack 의 검색 칸은 이름이 "질문"인 AXComboBox 로 읽혀 이름만으로는 알 수 없다.
         // 목록이나 표에 초점이 있을 때의 Return 은 그 줄을 여는 것이다(카카오톡의 대화 목록).
         if ["AXComboBox", "AXSearchField", "AXTable", "AXOutline", "AXList", "AXRow"].contains(focus.first ?? "") { return true }
-        return own.contains { $0 == "AXSearchField" || ($0.count <= 30 && $0.range(of: "검색|찾기|search|find", options: [.regularExpression, .caseInsensitive]) != nil) }
+        if own.contains("AXSearchField") { return true }
+        // 여러 줄을 쓰는 칸은 글을 써서 보내는 칸이다. 대화방 이름에 든 낱말("맛집 찾기 모임") 때문에 묻지 않고 보내면 안 되니 이름으로는 가리지 않는다.
+        if focus.first == "AXTextArea" { return false }
+        return own.contains { $0.count <= 30 && $0.range(of: "검색|찾기|\\bsearch\\b|\\bfind\\b", options: [.regularExpression, .caseInsensitive]) != nil }
     }
 
     /// focus: 초점이 있는 칸과 바로 위 몇 겹의 역할과 이름. 검색 칸에서 누르는 Return 은 찾기이지 보내기가 아니다.
