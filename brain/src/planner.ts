@@ -61,6 +61,7 @@ export function start(app: string, keep: boolean) {
   journal = empty()
   epoch++
   pendingSince = Date.now()
+  known = !keep && /\((방법|돌아가는 방식)\)/.test(notes.read(app))
   if (!keep) return
   const saved = load(app)
   if (saved) carry(saved)
@@ -126,6 +127,8 @@ export const whole = () => [
 
 /** 이 일에서 계획 담당이 아직 한 번도 계획을 내지 않았는지. */
 let pendingSince = 0
+/** 한 번에 끝낼 일이고 앞쪽 프로그램의 노트에 방법이나 돌아가는 방식이 이미 있다. 그러면 아는 일까지 첫 계획을 기다리게 하지 않는다. */
+let known = false
 const pending = () => pendingSince > 0 && Date.now() - pendingSince < 60_000
 let asked = 0
 /** 첫 계획이 아직 없는 채로 제때 누르는 일을 시작하려 할 때, 이 일에서 한 번만 참이다. 시작하기 전에 한 번 더 따져 보게 하는 데 쓴다. */
@@ -137,7 +140,9 @@ export const firstRun = () => {
 
 /** 비서에게 조작할 때마다 보이는 것. */
 export const forOperator = () => pending()
-  ? '[계획 담당이 이 일의 첫 계획을 아직 내지 않았다. 곧 온다. 그때까지 열고 보고 읽는 것은 하되, 값을 치르거나 되돌릴 수 없거나 정해진 기회를 쓰는 조작은 계획이 온 뒤에 한다]'
+  ? known
+    ? '[계획 담당의 첫 계획은 아직 오지 않았다. 노트에 방법이 있는 것은 기다리지 말고 노트대로 바로 한다. 노트에 없는 것을, 값을 치르거나 되돌릴 수 없거나 정해진 기회를 써서 해 보아야 할 때만 계획을 기다린다]'
+    : '[계획 담당이 이 일의 첫 계획을 아직 내지 않았다. 곧 온다. 그때까지 열고 보고 읽는 것은 하되, 값을 치르거나 되돌릴 수 없거나 정해진 기회를 쓰는 조작은 계획이 온 뒤에 한다]'
   : journal.now.length || journal.word || journal.preparing ? [
   '[계획 담당이 정리한 것. 화면을 본 것은 당신이니, 화면과 어긋나면 화면을 믿고 seen 에 적는다]',
   journal.preparing && '계획 담당이 아직 준비 중이다. 본 작업은 준비가 끝난 뒤에 시작한다. 지금은 아래에 적힌 것만 한다.',
