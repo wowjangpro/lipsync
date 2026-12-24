@@ -156,7 +156,7 @@ export const againSec = () => journal.again
 
 const makeDesk = (app: () => string, keep: () => number | undefined) => createSdkMcpServer({
   name: 'desk',
-  version: '0.1.1',
+  version: '0.1.2',
   alwaysLoad: true,
   tools: [
     tool(
