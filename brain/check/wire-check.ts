@@ -462,6 +462,24 @@ await part('막힌 act 가 넘긴 본 것은 계획 담당을 깨우지 않고 �
   check('막힌 act 의 본 것은 버리지 않고 다음 살피기 글에 실림', plans(b) === 2 && next.includes('비서가 화면에서 새로 본 것') && next.includes('시험으로 꾸민 본 것'), next.slice(-300))
 })
 
+await part('첫 계획이 아직 없을 때: 노트에 방법이 있으면 아는 일은 기다리게 하지 않음', async () => {
+  const WAIT = '첫 계획을 아직 내지 않았다', GO = '노트에 방법이 있는 것은 기다리지 말고'
+  const withNote = async (name: string, kind?: string) => {
+    const home = mkdtempSync(join(dir, `${name}-`))
+    if (kind) {
+      mkdirSync(join(home, 'guides', 'programs'), { recursive: true })
+      writeFileSync(join(home, 'guides', 'programs', '메모.md'), `# 메모\n\n## ${kind}\n\n- 시험으로 꾸민 노트 한 줄\n`)
+    }
+    const b = await brain(name, { home })
+    await b.say(`일 해 줘 ⟦act ${ACT}⟧`, { extra: { place: { app: '메모', window: '새로운 메모', document: '' } } })
+    return b.toolText('act')
+  }
+  const known = await withNote('아는일', '방법'), bare = await withNote('모르는일'), only = await withNote('반만아는일', '알아볼 것')
+  check('방법이 있는 노트: 노트대로 바로 하라고 알림', known.includes(GO) && !known.includes(WAIT), known)
+  check('노트가 없으면 전처럼 첫 계획을 기다리게 함', bare.includes(WAIT) && !bare.includes(GO), bare)
+  check('방법 없이 알아볼 것만 있는 노트도 첫 계획을 기다리게 함', only.includes(WAIT) && !only.includes(GO), only)
+})
+
 await part('앱이 조작하는 동안 정지가 와도 그 조작은 셈(막힘은 앱에 보내기 전에 읽음)', async () => {
   const b = await brain('조작중정지')
   const SLOW = '{"steps":[{"action":"key","key":"slow"}],"risky":""}'
