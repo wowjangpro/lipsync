@@ -172,10 +172,26 @@ enum Guard {
         }.map { "'\($0)' 누르기" }
     }
 
-    static func key(_ combo: Set<String>, bundle: String) -> String? {
+    /// 초점이 있는 자리가 글을 써서 보내는 칸이 아닌 것이 분명한지: 검색 칸, 고르는 칸, 목록. focus 는 그 자리와 바로 위 몇 겹의 역할과 이름이다. 읽지 못해 비어 있으면 아니라고 본다.
+    /// 글을 보내는 칸의 이름에 검색이라는 낱말이 들어 있을 수 있어(이름이 "검색"인 대화방) 보내기를 뜻하는 낱말이 있으면 검색 칸으로 보지 않는다.
+    static func searching(_ focus: [String]) -> Bool {
+        let own = focus.prefix(8)
+        if own.contains(where: { $0.range(of: "메시지|메세지|보내|답글|댓글|message|reply|send|comment", options: [.regularExpression, .caseInsensitive]) != nil }) { return false }
+        // 고르는 칸(AXComboBox)에서 누르는 Return 은 목록에서 하나를 고르는 것이다. 글을 써서 보내는 칸은 이 역할이 아니다.
+        // Slack 의 검색 칸은 이름이 "질문"인 AXComboBox 로 읽혀 이름만으로는 알 수 없다.
+        // 목록이나 표에 초점이 있을 때의 Return 은 그 줄을 여는 것이다(카카오톡의 대화 목록).
+        if ["AXComboBox", "AXSearchField", "AXTable", "AXOutline", "AXList", "AXRow"].contains(focus.first ?? "") { return true }
+        if own.contains("AXSearchField") { return true }
+        // 여러 줄을 쓰는 칸은 글을 써서 보내는 칸이다. 대화방 이름에 든 낱말("맛집 찾기 모임") 때문에 묻지 않고 보내면 안 되니 이름으로는 가리지 않는다.
+        if focus.first == "AXTextArea" { return false }
+        return own.contains { $0.count <= 30 && $0.range(of: "검색|찾기|\\bsearch\\b|\\bfind\\b", options: [.regularExpression, .caseInsensitive]) != nil }
+    }
+
+    /// focus: 초점이 있는 칸과 바로 위 몇 겹의 역할과 이름. 검색 칸에서 누르는 Return 은 찾기이지 보내기가 아니다.
+    static func key(_ combo: Set<String>, bundle: String, focus: [String] = []) -> String? {
         let enter = combo.contains("return") || combo.contains("enter")
         if enter, combo.contains("cmd") || combo.contains("ctrl") { return "보내기 단축키 누르기" }
-        if enter, !combo.contains("shift"), isMessenger(bundle) { return "메시지 보내기" }
+        if enter, !combo.contains("shift"), isMessenger(bundle), !searching(focus) { return "메시지 보내기" }
         if enter, isTerminal(bundle) { return "터미널 명령 실행" }
         if combo.contains("delete"), combo.contains("cmd"), bundle == "com.apple.finder" { return "파일을 휴지통으로 옮기기" }
         return nil

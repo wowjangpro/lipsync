@@ -305,6 +305,18 @@ actor Elements {
         return ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"].contains(Self.string(f, kAXRoleAttribute))
     }
 
+    /// 초점이 있는 칸과 그 부모의 역할과 이름. 칸 자신의 것이 앞에 온다. 검색 칸인지 가리는 데 쓴다.
+    func focusLabels() -> [String] {
+        var out: [String] = []
+        var node = Self.element(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute)
+        for _ in 0..<2 {
+            guard let n = node else { break }
+            out += [kAXRoleAttribute, kAXSubroleAttribute, kAXDescriptionAttribute, kAXTitleAttribute, kAXPlaceholderValueAttribute].map { Self.string(n, $0) }.filter { !$0.isEmpty }
+            node = Self.element(n, kAXParentAttribute)
+        }
+        return out
+    }
+
     func focusIsSecure() -> Bool {
         guard let f = Self.element(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute) else { return false }
         return Self.string(f, kAXSubroleAttribute) == "AXSecureTextField"

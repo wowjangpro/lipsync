@@ -15,8 +15,6 @@ final class Operator {
     var approve: (Ask) async -> Bool = { _ in false }
     /// 이번 조작 묶음에서 비서가 되돌릴 수 없다고 적은 일을 사용자가 직접 시켰는지.
     private var askedByUser = false
-    /// 비서가 이번 묶음에 적은 까닭, 승인하면 되는 일, 취소하면 되는 일.
-    private var told = (why: "", yes: "", no: "")
     /// 우리 상태 바가 그 점을 가리면 비켜 준다.
     var clearWay: (CGPoint) -> Void = { _ in }
     /// 점검 실행에서 단계별 시간을 남긴다.
@@ -967,7 +965,6 @@ final class Operator {
         let voice = voiceCount
         actVoice = voice
         askedByUser = args["asked"] as? Bool ?? false
-        told = (args["why"] as? String ?? "", args["if_yes"] as? String ?? "", args["if_no"] as? String ?? "")
         let before = frontWindow()?.id
         // 조작과 조작 사이에 사용자가 다른 창으로 옮겨 갔으면, 비서의 창은 지난번에 쓰던 창이다.
         var mine = hands.lastUserPress > seenAt ? (myWindow ?? before) : before
@@ -1389,7 +1386,8 @@ final class Operator {
             let around = try await known({ await elements.focusAreas() }, bundle: front?.bundleIdentifier ?? "")
             try await noCode(Guard.code(key: Set(combo), areas: around, bundle: front?.bundleIdentifier ?? "",
                                         selection: await finderSelection(front?.bundleIdentifier ?? "")))
-            if let risk = declared ?? Guard.key(Set(combo), bundle: front?.bundleIdentifier ?? "") { try await confirm(risk, said: declared != nil) }
+            let focus = await elements.focusLabels()
+            if let risk = declared ?? Guard.key(Set(combo), bundle: front?.bundleIdentifier ?? "", focus: focus) { try await confirm(risk, said: declared != nil) }
             if !dryRun { try await ready(); try await hands.press(combo) }
             return "key \(combo.joined(separator: "+"))"
         case "scroll":
@@ -1484,10 +1482,7 @@ final class Operator {
             if detail == nil, !cleared { lastApproval = (what, Date()) }
             return
         }
-        // 승인하면 되는 일은 비서가 적은 위험에 대한 말이다. 앱이 잡아낸 다른 일에 붙이면 엉뚱한 설명이 된다.
-        let ask = Ask(what: what, asked: detail == nil && said && askedByUser && !Guard.pays(what), detail: detail,
-                      app: front?.localizedName ?? "", window: frontWindow()?.title ?? "",
-                      why: told.why, yes: said ? told.yes : "", no: said ? told.no : "", caught: !said)
+        let ask = Ask(what: what, asked: detail == nil && said && askedByUser && !Guard.pays(what), detail: detail, app: front?.localizedName ?? "")
         guard await approve(ask) else { throw Failure("사용자가 승인하지 않았습니다: \(what). 다시 시도하지 않는다.") }
         approved.append(what)
         if said { lastApproval = (what, Date()) }
