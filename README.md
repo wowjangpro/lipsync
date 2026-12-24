@@ -39,7 +39,7 @@
 | --- | --- |
 | macOS | 26 이상 |
 | 칩 | Apple Silicon (M 시리즈) |
-| Node.js | 22.18 이상. Homebrew, nodejs.org 설치 프로그램, nvm, mise, asdf, fnm, volta, n 으로 설치한 것을 찾습니다 |
+| Node.js | 22.18 이상. 보안 업데이트가 들어간 22.24 이상을 권장합니다. Homebrew, nodejs.org 설치 프로그램, nvm, mise, asdf, fnm, volta, n 으로 설치한 것을 찾습니다 |
 | Claude 계정 | Claude 구독. 처음 설정에서 로그인합니다 |
 | 인터넷 | Claude 와 통신하고, 처음 한 번 받아쓰기와 목소리 구분 모델을 내려받습니다 |
 
