@@ -9,6 +9,10 @@ root="${0:A:h:h}"
 (cd "$root/app" && swift build -c release && ./.build/release/Lipsync --approve-check | grep -E '^(실패|점검 )')
 # 켜는 법 말풍선이 뜨고 사라지는 조건과 자리 셈이 틀어진 채로도 묶음을 만들지 않는다. 메모리 값만 쓰는 점검이라 화면도 사용자 설정도 건드리지 않는다.
 (cd "$root/app" && ./.build/release/Lipsync --hint-check | grep -E '^(실패|점검 )')
+# 처음 설정이 Node.js 가 없는 맥에서 설치 단계를 보이는지도 본다. 화면도 네트워크도 쓰지 않는 점검이다.
+(cd "$root/app" && ./.build/release/Lipsync --setup-check | grep -E '^(실패|점검 )')
+# 승인 창이 설명 없이 뜨거나, 설명이 길어 단추가 창 밖으로 잘리는 채로도 묶음을 만들지 않는다. 창을 화면에 내놓지 않는 점검이다.
+(cd "$root/app" && ./.build/release/Lipsync --ask-check | grep -E '^(실패|점검 )')
 # 모르는 옵션이나 값이 빠진 옵션으로 앱이 떠 버리지 않게 가리는 셈도 본다. 앱을 띄우지 않는 점검이다.
 (cd "$root/app" && ./.build/release/Lipsync --launch-check | grep -E '^(실패|점검 )')
 # 넣을 글의 내용 검사(셸 부르기, 파일 지우기, 무조건 막기)와 전문 승인의 판정이 틀어진 채로도 묶음을 만들지 않는다. 글만 넣어 보는 점검이라 아무것도 실행하지 않는다.
@@ -40,6 +44,8 @@ cp "$root/app/.build/release/Lipsync" "$app/Contents/MacOS/Lipsync"
 cp "$root/app/Info.plist" "$app/Contents/Info.plist"
 # 아이콘은 app/icon/lips.png 에서 scripts/make-icon.swift 로 만든 것이다. lips-bar.png 는 떠 있는 캐릭터가 쓰는 입술 그림이다.
 cp "$root/app/icon/lips-bar.png" "$app/Contents/Resources/lips-bar.png"
+# 처음 설정의 터미널이 돌리는 Node.js 설치 스크립트.
+cp "$root/scripts/install-node.sh" "$app/Contents/Resources/install-node.sh"
 cp "$root/app/AppIcon.icns" "$app/Contents/Resources/AppIcon.icns"
 # DMG 창의 바탕 그림. 디스크에 따로 두면 숨김 파일을 보이게 해 둔 맥에서 그 폴더가 창에 보인다. 앱 안에 넣어 두고 가리킨다.
 swift "$root/scripts/make-dmg-background.swift" "$app/Contents/Resources/dmg-background.png"

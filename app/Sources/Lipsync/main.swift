@@ -580,6 +580,9 @@ if let path = value("--transcribe") {
         let m = OnboardingModel()
         m.command = (ProcessInfo.processInfo.environment["LIPSYNC_LOGIN_TEST"] ?? "", [])
         m.autostart = true
+        // --no-node 를 주면 Node.js 가 없는 맥처럼 찍는다. 설치 명령은 LIPSYNC_NODE_TEST 의 것으로 대신한다.
+        m.nodeCommand = (ProcessInfo.processInfo.environment["LIPSYNC_NODE_TEST"] ?? "", [ProcessInfo.processInfo.environment["LIPSYNC_NODE_TEST_DIR"] ?? ""])
+        m.looked(arguments.contains("--no-node") ? nil : "/opt/homebrew/bin/node")
         m.onToken = { token in print("토큰을 읽음: 길이 \(token.count), 앞머리 \(token.prefix(13))"); return true }
         let w = OnboardingWindow(model: m)
         // --dark 를 주면 어두운 모양으로, 아니면 밝은 모양으로 찍는다. 시스템 설정은 건드리지 않는다.
@@ -587,11 +590,11 @@ if let path = value("--transcribe") {
         // 가려진 창은 터미널이 그리기를 쉰다. 찍는 동안에는 맨 앞에 둔다.
         w.level = .floating
         w.orderFrontRegardless()
-        for step in OnboardingModel.Step.allCases {
+        for step in m.steps {
             m.step = step
             if step == .permissions { m.watchPermissions() }
             if step == .tryIt { m.heard = "계산기 열어 줘" }
-            try? await Task.sleep(for: .seconds(step == .connect ? 5 : 0.8))
+            try? await Task.sleep(for: .seconds(step == .connect || step == .node ? 5 : 0.8))
             if case .failed(let why) = m.link, step == .connect { print("로그인 실패:", why) }
             w.snapshot(to: URL(filePath: dir).appending(path: "\(step.rawValue + 1)-\(step).png"))
         }
@@ -1124,7 +1127,8 @@ if let path = value("--transcribe") {
             var got: [String] = []
             m.onAnswer = { got.append($0 ? "승인" : "취소") }
             m.favorsApprove = CommandLine.arguments.contains("--asked")
-            m.question = "Mail 에서 \"보내기\" 를 누릅니다."
+            m.questionRows = Ask(what: "'보내기' 누르기", app: "Mail", window: "회의 일정", caught: true).rows(task: "메일 보내 줘")
+            m.question = "'보내기' 누르기"
             try? await Task.sleep(for: .seconds(1))
             let t = Process()
             t.executableURL = URL(filePath: "/usr/sbin/screencapture")
@@ -1282,7 +1286,8 @@ if let path = value("--transcribe") {
         m.todos = [("쿠키런 크럼블 계속 하기", "keep", "")]
         await shot("6e-keep-rest")
         m.todos = []; m.mode = .working; m.task = "크롬에서 오늘 날씨 찾아 줘"
-        m.question = "Mail 에서 \"보내기\" 를 누릅니다."
+        m.questionRows = Ask(what: "'보내기' 누르기", app: "Mail", window: "회의 일정", caught: true).rows(task: "메일 보내 줘")
+        m.question = "'보내기' 누르기"
         await shot("7-question")
         let s = panel.solid
         print("내용 네모 \(Int(s.width))x\(Int(s.height)), 창 \(Int(f.width))x\(Int(f.height))")
@@ -1314,7 +1319,7 @@ if let path = value("--transcribe") {
         // --plain "글": 단추 없이 그 글만 띄운다.
         let plain = value("--plain")
         let size = bubble.measure(plain ?? "마이크 권한이 꺼져 있습니다. 시스템 설정의 마이크 목록에서 Lipsync 를 켜 주세요.",
-                                  action: plain == nil ? .init(label: "\(p.rawValue) 설정 열기") { opened = p.pane } : nil)
+                                  action: plain == nil ? .init(label: Remedy.mic.label) { opened = p.pane } : nil)
         let at = CGPoint(x: 700, y: 300)
         // 밝은 바탕에서 가장자리가 어떻게 보이는지 보려고 뒤에 넉넉한 흰 창을 깐다.
         let sh = NSScreen.screens.first?.frame.height ?? 0
@@ -1506,6 +1511,117 @@ if let path = value("--transcribe") {
     // 통과해도 맺음 줄은 찍는다. 묶음 스크립트가 이 줄과 실패 줄만 걸러 본다.
     print("점검 \(checked)개 가운데 실패 \(failed)개")
     exit(failed == 0 ? 0 : 1)
+} else if arguments.first == "--ask-check" {
+    // 점검: 승인 창이 무엇을 어디서 왜 하는지와 승인·취소의 결과를 빠짐없이 보이는지, 가장 길어도 창을 넘치지 않는지 센다. 창을 화면에 내놓지 않는다.
+    MainActor.assumeIsolated {
+        var failed = 0, checked = 0
+        func check(_ name: String, _ got: String, _ want: String) {
+            checked += 1
+            if got != want { failed += 1 }
+            print("\(got == want ? "통과" : "실패") | \(name) | 기대 \(want) | 나온 것 \(got)")
+        }
+        func text(_ a: Ask, _ task: String = "") -> String { a.rows(task: task).map { "\($0.head)=\($0.body)" }.joined(separator: " / ") }
+        func yes(_ what: String) -> String { Ask(what: what).rows(task: "").first { $0.head == "승인하면" }?.body ?? "없음" }
+        let stay = "취소하면=이 조작은 하지 않습니다. 지금까지 한 것은 그대로 남습니다."
+        check("앱이 단추 이름만 보고 잡은 일", text(Ask(what: "'보내기' 누르기", app: "Slack", window: "공지", caught: true), "공지 올려 줘"),
+              "어디서=Slack · 공지 / 시킨 일=공지 올려 줘 / 묻는 까닭=되돌릴 수 없는 일일 수 있어 앱이 확인합니다. / 승인하면=내용이 바로 나갑니다. 되돌리지 못할 수 있습니다. / " + stay)
+        check("비서가 적은 설명을 그대로 보임", text(Ask(what: "메일 보내기", app: "Mail", window: "Mail", why: "일정을 알리려고", yes: "김 대리에게 전송됩니다", no: "초안으로 남습니다"), "메일 보내 줘"),
+              "어디서=Mail / 왜=일정을 알리려고 / 승인하면=김 대리에게 전송됩니다 / 취소하면=초안으로 남습니다")
+        check("아는 것이 없어도 결과 두 줄은 보임", text(Ask(what: "스크립트 실행")), "승인하면=바로 실행합니다. 되돌리지 못할 수 있습니다. / " + stay)
+        check("지우기", yes("파일을 휴지통으로 옮기기"), "바로 지웁니다. 되돌리지 못할 수 있습니다.")
+        check("보내기 단축키", yes("보내기 단축키 누르기"), "내용이 바로 나갑니다. 되돌리지 못할 수 있습니다.")
+        check("값 치르기", yes("'₩9,900 결제' 누르기"), "값을 치르는 단계로 바로 넘어갑니다. 되돌리지 못할 수 있습니다.")
+        check("전문이 딸린 물음", Ask(what: "스크립트 실행", detail: "ls").rows(task: "").first?.body ?? "", "아래 글을 그대로 넣습니다. 그 안의 명령이 실제로 실행될 수 있습니다.")
+        check("소리로 읽는 물음에 프로그램이 들어감", Ask(what: "'보내기' 누르기", app: "Slack").spoken, "Slack에서 '보내기' 누르기, 실행할까요?")
+
+        // 비서가 적을 수 있는 가장 긴 글(두뇌의 도구 뜻풀이가 막는 길이)과 전문, 안내까지 모두 붙은 창.
+        func long(_ n: Int) -> String { String(String(repeating: "가나다라 마바사아 ", count: n).prefix(n)) }
+        @MainActor func height(_ a: Ask, note: Bool, save: String? = nil) -> CGFloat {
+            let m = PanelModel()
+            m.mode = .working; m.hearing = true; m.task = "메일 보내 줘"
+            m.questionRows = a.rows(task: m.task); m.questionDetail = a.detail; m.question = a.what
+            if note { m.questionNote = Approval.guide }
+            let v = NSHostingView(rootView: PanelView(model: m, wave: Wave()))
+            let w = NSWindow(contentRect: CGRect(origin: .zero, size: StatusPanel.size), styleMask: .borderless, backing: .buffered, defer: false)
+            w.contentView = v
+            for _ in 0..<10 { v.layoutSubtreeIfNeeded(); RunLoop.main.run(until: Date().addingTimeInterval(0.03)) }
+            if let save, let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
+                // 흰 글씨라 바탕을 깔아야 읽힌다.
+                w.backgroundColor = .darkGray
+                v.wantsLayer = true
+                v.layer?.backgroundColor = NSColor.darkGray.cgColor
+                v.cacheDisplay(in: v.bounds, to: rep)
+                try? rep.representation(using: .png, properties: [:])?.write(to: URL(filePath: save))
+            }
+            return m.solid.height
+        }
+        let dir = arguments.dropFirst().first
+        let usual = height(Ask(what: "'보내기' 누르기", app: "Slack", window: "공지", caught: true), note: false, save: dir.map { $0 + "/ask-usual.png" })
+        let most = height(Ask(what: long(120), detail: long(3000), app: "Google Chrome", window: long(80), why: long(120), yes: long(100), no: long(100), caught: true), note: true, save: dir.map { $0 + "/ask-most.png" })
+        print("높이: 보통 \(Int(usual)), 가장 긴 것 \(Int(most)), 창 \(Int(StatusPanel.size.height))")
+        check("높이를 쟀음", usual > 100 && most > usual ? "예" : "아니오", "예")
+        check("가장 길어도 창 안에 듦", most <= StatusPanel.size.height ? "예" : "아니오", "예")
+        print("점검 \(checked)개 가운데 실패 \(failed)개")
+        exit(failed == 0 ? 0 : 1)
+    }
+} else if arguments.first == "--setup-check" {
+    // 점검: 처음 설정이 Node.js 가 있고 없음에 따라 어느 단계를 보이는지 화면 없이 센다. 이 맥에서 Node.js 를 찾거나 설치하지 않는다.
+    MainActor.assumeIsolated {
+        var failed = 0, checked = 0
+        func check(_ name: String, _ got: String, _ want: String) {
+            checked += 1
+            if got != want { failed += 1 }
+            print("\(got == want ? "통과" : "실패") | \(name) | 기대 \(want) | 나온 것 \(got)")
+        }
+        @MainActor func shown(_ m: OnboardingModel) -> String { m.steps.map { "\($0)" }.joined(separator: " ") }
+        let four = "welcome connect permissions tryIt guide", five = "welcome node connect permissions tryIt guide"
+
+        var m = OnboardingModel()
+        m.looked("/x/node")
+        check("처음부터 있으면 단계가 없음", shown(m), four)
+        m.next()
+        check("처음부터 있으면 바로 연결로", "\(m.step)", "connect")
+        m.back()
+        check("연결에서 이전은 처음으로", "\(m.step)", "welcome")
+
+        m = OnboardingModel()
+        var told = 0
+        m.onNode = { told += 1 }
+        m.looked(nil)
+        check("없으면 단계가 생김", shown(m), five)
+        m.next()
+        check("없으면 Node.js 단계로", "\(m.step)", "node")
+        m.installed(.started)
+        m.installed(.failed("끊김"))
+        check("설치에 실패해도 그 단계에 남음", "\(m.step) \(m.node)", "node missing")
+        check("설치 실패가 로그인 상태를 바꾸지 않음", "\(m.link)", "waiting")
+        m.looked(nil)
+        check("없는 동안에는 알리지 않음", "\(told)", "0")
+        m.looked("/x/node")
+        check("설치되면 두뇌를 띄우라고 한 번 알림", "\(told)", "1")
+        check("설치돼도 보던 단계에 그대로 있음", "\(m.step)", "node")
+        m.next()
+        check("설치 뒤 다음은 연결", "\(m.step)", "connect")
+
+        m = OnboardingModel()
+        m.looked(nil)
+        m.next()
+        m.installed(.started)
+        m.next()
+        m.installed(.failed("끊김"))
+        check("설치하다 미루고 넘어가도 로그인 실패로 보이지 않음", "\(m.step) \(m.link)", "connect waiting")
+
+        m = OnboardingModel()
+        m.next()
+        check("아직 찾는 중이면 지나치지 않고 기다림", "\(m.step)", "node")
+        m.looked("/x/node")
+        m.next()
+        check("찾는 중에 있는 것으로 밝혀지면 연결로", "\(m.step)", "connect")
+        check("그때는 진행 막대에서 단계가 빠짐", shown(m), four)
+
+        print("점검 \(checked)개 가운데 실패 \(failed)개")
+        exit(failed == 0 ? 0 : 1)
+    }
 } else if arguments.first == "--hint-check" {
     // 점검: 켜는 법 말풍선이 뜨고 사라지는 조건과 자리 셈을 화면 없이 몬다. 저장은 메모리 값에만 하고 사용자 설정은 읽지도 쓰지도 않는다.
     MainActor.assumeIsolated {

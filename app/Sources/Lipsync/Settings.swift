@@ -101,7 +101,7 @@ final class SettingsModel: ObservableObject {
     struct Skipped: Identifiable { let id: Int, text: String }
     /// 점검 한 줄. ok 가 nil 이면 아직 알아보는 중이다.
     struct Check: Identifiable {
-        enum Fix { case url(String), pane(String), tab(Int) }
+        enum Fix { case node, pane(String), tab(Int) }
         let id: String, name: String, ok: Bool?, detail: String
         var fix: (label: String, go: Fix)? = nil
     }
@@ -266,9 +266,8 @@ final class SettingsModel: ObservableObject {
         Task {
             // 설치된 Node.js 마다 판을 물어보느라 잠깐 걸린다. 화면을 멈추지 않게 따로 돌린다.
             let node = await Task.detached { Brain.node() }.value
-            let need = Brain.needs.map(String.init).joined(separator: ".")
-            set(Check(id: "node", name: "Node.js", ok: node != nil, detail: node ?? "\(need) 이상이 없습니다. 설치한 뒤 앱을 다시 시작해 주세요.",
-                      fix: node == nil ? ("내려받기", .url("https://nodejs.org/ko/download")) : nil))
+            set(Check(id: "node", name: "Node.js", ok: node != nil, detail: node ?? "\(Guide.nodeNeed) 이상이 없습니다.",
+                      fix: node == nil ? ("설치하기", .node) : nil))
             let speech = await Ears.speechReady()
             set(Check(id: "speech", name: "한국어 받아쓰기", ok: speech.ok, detail: speech.detail))
         }
@@ -563,6 +562,7 @@ struct SettingsView: View {
                     model.reload()
                     model.loggingIn = false
                 case .failed(let why): model.trouble = why
+                case .installed: break
                 }
             }
             .frame(width: 640, height: 300).padding(10)
@@ -677,7 +677,7 @@ struct SettingsView: View {
                             if let fix = c.fix {
                                 Button(fix.label) {
                                     switch fix.go {
-                                    case .url(let u): if let url = URL(string: u) { NSWorkspace.shared.open(url) }
+                                    case .node: Remedy.node.open()
                                     case .pane(let p): NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?\(p)")!)
                                     case .tab(let t): model.tab = t
                                     }

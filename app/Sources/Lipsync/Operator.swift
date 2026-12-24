@@ -12,9 +12,11 @@ final class Operator {
     /// 승인 창을 띄우고 답을 기다린다.
     /// 승인을 받는다. 둘째 값은 사용자가 바로 이 일을 시켰다고 비서가 알린 것인지: 승인 창에서 어느 단추를 앞세울지에 쓴다.
     /// 셋째는 물음 옆에 따로 보일 전문. 넣을 스크립트 글이 여기에 실린다.
-    var approve: (String, Bool, String?) async -> Bool = { _, _, _ in false }
+    var approve: (Ask) async -> Bool = { _ in false }
     /// 이번 조작 묶음에서 비서가 되돌릴 수 없다고 적은 일을 사용자가 직접 시켰는지.
     private var askedByUser = false
+    /// 비서가 이번 묶음에 적은 까닭, 승인하면 되는 일, 취소하면 되는 일.
+    private var told = (why: "", yes: "", no: "")
     /// 우리 상태 바가 그 점을 가리면 비켜 준다.
     var clearWay: (CGPoint) -> Void = { _ in }
     /// 점검 실행에서 단계별 시간을 남긴다.
@@ -965,6 +967,7 @@ final class Operator {
         let voice = voiceCount
         actVoice = voice
         askedByUser = args["asked"] as? Bool ?? false
+        told = (args["why"] as? String ?? "", args["if_yes"] as? String ?? "", args["if_no"] as? String ?? "")
         let before = frontWindow()?.id
         // 조작과 조작 사이에 사용자가 다른 창으로 옮겨 갔으면, 비서의 창은 지난번에 쓰던 창이다.
         var mine = hands.lastUserPress > seenAt ? (myWindow ?? before) : before
@@ -1481,7 +1484,11 @@ final class Operator {
             if detail == nil, !cleared { lastApproval = (what, Date()) }
             return
         }
-        guard await approve(what, detail == nil && said && askedByUser && !Guard.pays(what), detail) else { throw Failure("사용자가 승인하지 않았습니다: \(what). 다시 시도하지 않는다.") }
+        // 승인하면 되는 일은 비서가 적은 위험에 대한 말이다. 앱이 잡아낸 다른 일에 붙이면 엉뚱한 설명이 된다.
+        let ask = Ask(what: what, asked: detail == nil && said && askedByUser && !Guard.pays(what), detail: detail,
+                      app: front?.localizedName ?? "", window: frontWindow()?.title ?? "",
+                      why: told.why, yes: said ? told.yes : "", no: said ? told.no : "", caught: !said)
+        guard await approve(ask) else { throw Failure("사용자가 승인하지 않았습니다: \(what). 다시 시도하지 않는다.") }
         approved.append(what)
         if said { lastApproval = (what, Date()) }
         try Task.checkCancellation()

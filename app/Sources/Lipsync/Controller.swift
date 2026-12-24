@@ -82,8 +82,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func float(_ text: String) {
         placing?.cancel()
         guard !text.isEmpty, probe == nil else { return bubble.close() }
-        let fix = replyFix.flatMap { $0.text == text ? $0.permission : nil }
-        let size = bubble.measure(text, action: fix.map { p in .init(label: "\(p.rawValue) 설정 열기") { p.openSettings() } })
+        let fix = replyFix.flatMap { $0.text == text ? $0.fix : nil }
+        let size = bubble.measure(text, action: fix.map { f in .init(label: f.label) { f.open() } })
         let near = lastPoint.flatMap { $0.when > askedAt ? $0.at : nil }
         placing = Task { [weak self] in
             guard let self else { return }
@@ -288,6 +288,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.changeToken()
             if TokenStore.load() != nil { m?.link = .connected }
         }
+        m.nodeCommand = Brain.nodeInstaller
+        m.onNode = { [weak self] in self?.retryNode() }
         m.onListen = { [weak self] in
             guard let self, !self.ears.listening, !self.ears.starting else { return }
             self.toggleListening()
@@ -309,6 +311,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         let w = OnboardingWindow(model: m)
         onboarding = w
+        m.watchNode()
         tell(.onboarding(open: true))
         // 다른 앱 뒤에 숨어 있다가 나중에 딸려 나오지 않게, 처음부터 맨 앞에 띄운다.
         w.orderFrontRegardless()
@@ -316,7 +319,17 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSApp.activate()
     }
 
+    /// 처음 설정을 Node.js 단계에서 연다. 알림과 설정 > 점검의 단추가 부른다.
+    private func showNodeSetup() {
+        showOnboarding()
+        guard let m = onboarding?.model else { return }
+        // 그사이 설치해서 이미 찾았으면 그 단계로 돌아가지 않는다.
+        if case .found = m.node { return }
+        m.step = .node
+    }
+
     private func wire() {
+        Remedy.onNode = { [weak self] in self?.showNodeSetup() }
         model.speaks = speaks
         model.onSpeaks = { [weak self] in self?.toggleSpeaks() }
         op.hands.watchUser()
@@ -343,7 +356,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.screensChanged() }
         }
-        op.approve = { [weak self] what, asked, detail in await self?.ask(what, asked: asked, detail: detail) ?? false }
+        op.approve = { [weak self] in await self?.ask($0) ?? false }
         op.clearWay = { [weak self] p in self?.panel.avoid(p) }
         op.onPoint = { [weak self] p in
             self?.ring.show(at: p)
@@ -539,8 +552,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func askClaude(_ text: String, fromApp: Bool = false, before: String? = nil, rest: TimeInterval? = nil, halted: Bool = false, spoken: Bool = false, voices: String? = nil, heard: Any? = nil) {
         if fromApp, probeTimeUp { resumedAfterStop += 1; probe?.log("정지 뒤에 앱이 스스로 일을 다시 시킴: \(text.prefix(60))") }
+        retryNode()
         guard brain.running else {
             setBusy(false)
+            // 없는 것이 Node.js 이면 위에서 이미 그렇게 알렸다. 토큰을 보라고 하면 엉뚱한 곳을 찾게 된다.
+            if lacksNode { return }
             show("Claude 와 연결돼 있지 않습니다. 메뉴에서 토큰을 확인해 주세요.")
             return
         }
@@ -885,7 +901,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         let late = d.late > 300 ? " \(Int(d.late / 60))분 늦었습니다." : ""
                         if !busy, answer == nil {
                             // 사용자가 잡아 둔 일정이다. 시작하는 쪽을 앞세운다.
-                            if await ask("일정 시간입니다.\(late) \(d.what)", asked: true) { waitsForUser = false }
+                            let a = Ask(what: "일정 시간입니다.\(late) \(d.what)", asked: true, why: "걸어 둔 일정의 시간이 됐습니다.",
+                                        yes: "지금 바로 시작합니다. 마우스와 키보드를 비서가 씁니다.", no: "지금은 시작하지 않습니다. 맥에서 손을 떼시면 그때 시작합니다.")
+                            if await ask(a) { waitsForUser = false }
                         } else {
                             announce("급한 일정 시간입니다.\(late) \(d.what). 하던 일이 끝나면 시작합니다.")
                             waitsForUser = false
@@ -931,8 +949,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: - 승인
 
-    /// detail: 물음 옆에 따로 보일 전문. 소리로 읽지 않고 감독에게도 가지 않는다.
-    private func ask(_ what: String, asked: Bool, detail: String? = nil) async -> Bool {
+    /// 전문(detail)은 물음 옆에 따로 보인다. 소리로 읽지 않고 감독에게도 가지 않는다.
+    private func ask(_ a: Ask) async -> Bool {
+        let (what, asked, detail) = (a.what, a.asked, a.detail)
+        let rows = a.rows(task: model.task)
+        if let probe { rows.forEach { probe.log("  승인 창 | \($0.head): \($0.body)") } }
         // 일정으로 시작한 일이면 사용자가 자리에 없을 수 있다. 일정을 걸 때 미리 허락한 범위 안인지 감독이 먼저 본다.
         // 전문이 딸린 물음은 감독이 내용을 모르므로 미리 허락으로 넘기지 않는다.
         if detail == nil, let allowed = running?.allowed, !allowed.isEmpty, permit == nil {
@@ -965,9 +986,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         approval.opened()
         model.favorsApprove = asked
         model.questionDetail = detail
+        model.questionRows = rows
+        model.questionWait = Int(a.patience)
         model.question = what
         // 점검 실행에서는 물음을 소리로 읽지 않는다. 전문은 읽지 않는다.
-        if speaks, probe == nil { speaker.say(detail == nil ? "\(what), 실행할까요?" : "\(what). 전문을 확인하고 정해 주세요.") }
+        if speaks, probe == nil { speaker.say(a.spoken) }
         probeAnswers = scripted.map { item in
             Task { [weak self] in
                 try? await Task.sleep(for: .seconds(item.at))
@@ -985,7 +1008,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         let timeout = Task {
-            try? await Task.sleep(for: .seconds(detail.map { Guard.patience($0.count) } ?? 45))
+            try? await Task.sleep(for: .seconds(a.patience))
             if !Task.isCancelled { reply(false) }
         }
         defer { timeout.cancel() }
@@ -996,6 +1019,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         model.question = nil
         model.questionNote = nil
         model.questionDetail = nil
+        model.questionRows = []
         approval.closed()
         probeAnswers.forEach { $0.cancel() }
         probeAnswers = []
@@ -1036,10 +1060,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem?.button?.image = image
     }
 
-    /// 지금 떠 있는 알림이 어느 권한을 켜면 풀리는지. 말풍선에 그 설정을 여는 단추를 단다.
-    private var replyFix: (text: String, permission: OnboardingModel.Permission)?
+    /// 지금 떠 있는 알림이 무엇을 하면 풀리는지. 말풍선에 그것을 여는 단추를 단다.
+    private var replyFix: (text: String, fix: Remedy)?
 
-    private func show(_ text: String, fix: OnboardingModel.Permission? = nil) {
+    private func show(_ text: String, fix: Remedy? = nil) {
         replyFix = fix.map { (text, $0) }
         model.reply = text
         NSLog("%@", text)
@@ -1077,7 +1101,22 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         reply(false)
         stopping = false
         setBusy(false)
-        do { try brain.start(token: token) } catch { show(error.localizedDescription, fix: (error as? Failure)?.fix) }
+        lacksNode = false
+        do { try brain.start(token: token) } catch {
+            let fix = (error as? Failure)?.fix
+            lacksNode = fix == .node
+            show(error.localizedDescription, fix: fix)
+        }
+    }
+
+    /// Node.js 가 없어서 두뇌를 띄우지 못했다.
+    private var lacksNode = false
+
+    /// Node.js 가 없어서 못 띄웠던 두뇌를 다시 띄워 본다. 그사이 설치했으면 앱을 다시 시작하지 않아도 이어진다. 아직 없으면 없다고 다시 알린다.
+    private func retryNode() {
+        guard lacksNode, probe == nil, let t = TokenStore.load() else { return }
+        startBrain(token: t)
+        if brain.running, model.reply == Guide.noNode { model.reply = "" }
     }
 
     @objc private func reconnect() {

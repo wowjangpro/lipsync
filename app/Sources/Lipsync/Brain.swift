@@ -55,13 +55,19 @@ final class Brain {
     }
     /// 두뇌는 TypeScript 를 그대로 돌린다. 그게 되는 가장 낮은 Node.js 판.
     nonisolated static let needs = [22, 18, 0]
+    /// 처음 설정의 터미널이 돌리는 Node.js 설치 스크립트와, 설치할 자리.
+    static var nodeInstaller: (path: String, args: [String]) {
+        (Bundle.main.resourceURL?.appending(path: "install-node.sh").path ?? "", [home.appending(path: "node").path])
+    }
+    /// 사용자가 직접 내려받을 때 여는 곳.
+    nonisolated static let nodePage = URL(string: "https://nodejs.org/ko/download")!
 
     /// 설치된 Node.js 가운데 쓸 수 있는 가장 새 것. 설치 방법마다 자리가 달라 흔한 자리를 모두 본다.
     nonisolated static func node(home: URL = URL(filePath: NSHomeDirectory())) -> String? {
         let fm = FileManager.default
         var places = ["/opt/homebrew/bin/node", "/usr/local/bin/node", home.appending(path: ".volta/bin/node").path, home.appending(path: ".local/bin/node").path]
         // 판 관리 도구는 판마다 폴더를 따로 둔다. (폴더, 그 안에서 node 까지의 길)
-        let managed = [(".nvm/versions/node", "bin/node"), (".local/share/mise/installs/node", "bin/node"), (".asdf/installs/nodejs", "bin/node"),
+        let managed = [("Library/Application Support/Lipsync/node", "bin/node"), (".nvm/versions/node", "bin/node"), (".local/share/mise/installs/node", "bin/node"), (".asdf/installs/nodejs", "bin/node"),
                        (".local/share/fnm/node-versions", "installation/bin/node"), ("Library/Application Support/fnm/node-versions", "installation/bin/node"),
                        (".fnm/node-versions", "installation/bin/node"), ("n/n/versions/node", "bin/node")]
         for (dir, tail) in managed {
@@ -109,7 +115,7 @@ final class Brain {
         stop()
         let fm = FileManager.default
         guard let node = Self.node() else {
-            throw Failure("Node.js \(Self.needs.map(String.init).joined(separator: ".")) 이상을 찾지 못했습니다. nodejs.org 나 Homebrew 로 설치해 주세요.")
+            throw Failure(Guide.noNode, fix: .node)
         }
         let script = ProcessInfo.processInfo.environment["LIPSYNC_BRAIN"].map { URL(filePath: $0) }
             ?? Bundle.main.resourceURL?.appending(path: "brain/src/main.ts")
