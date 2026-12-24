@@ -1,5 +1,6 @@
 import AVFoundation
 import AppKit
+import Carbon.HIToolbox
 import SwiftUI
 
 setvbuf(stdout, nil, _IOLBF, 0)
@@ -790,6 +791,49 @@ if let path = value("--transcribe") {
         }
     }
     exit(0)
+} else if let dir = value("--primer-live") {
+    // 시키는 법 카드를 실제로 띄워 찍는다. 글 칸을 열어도 겹치지 않는지, 단추가 눌리는지 본다.
+    Task { @MainActor in
+        let m = PanelModel(), panel = StatusPanel(model: m, wave: Wave())
+        m.onTyping = { panel.typing($0) }
+        panel.place(); panel.orderFrontRegardless()
+        let card = PrimerCard(panel: panel)
+        card.model.hearing = false
+        var closed = false
+        card.model.onClose = { closed = true; card.set(false) }
+        card.set(true)
+        @MainActor func shot(_ name: String) async {
+            try? await Task.sleep(for: .seconds(0.6))
+            let f = card.frame.insetBy(dx: -20, dy: 0), top = NSScreen.screens.first?.frame.height ?? 0
+            let t = Process()
+            t.executableURL = URL(filePath: "/usr/sbin/screencapture")
+            t.arguments = ["-x", "-R", "\(Int(f.minX)),\(Int(top - panel.frame.maxY)),\(Int(f.width)),\(Int(panel.frame.maxY - f.minY + 20))", "\(dir)/primer-\(name).png"]
+            try? t.run(); t.waitUntilExit()
+        }
+        await shot("off")
+        m.mode = .listening; m.hearing = true; card.model.hearing = true
+        card.model.tried = [.talk, .type]; card.model.pressed = .type
+        m.onTyping(true)
+        await shot("typing")
+        print("카드 \(card.frame), 입술과 글 칸 \(panel.solid), 겹침 \(card.frame.intersects(panel.solid)), 글쇠 받음 \(panel.isKeyWindow)")
+        m.onTyping(false)
+        // 단추의 자리: 카드의 오른쪽 아래.
+        let top = NSScreen.screens.first?.frame.height ?? 0, was = CGEvent(source: nil)?.location ?? .zero
+        let at = CGPoint(x: card.frame.maxX - 60, y: top - card.frame.minY - 32)
+        let src = CGEventSource(stateID: .hidSystemState)
+        for type in [CGEventType.leftMouseDown, .leftMouseUp] {
+            let e = CGEvent(mouseEventSource: src, mouseType: type, mouseCursorPosition: at, mouseButton: .left)
+            e?.setIntegerValueField(.mouseEventClickState, value: 1)
+            e?.post(tap: .cghidEventTap)
+            try? await Task.sleep(for: .seconds(0.15))
+        }
+        try? await Task.sleep(for: .seconds(0.4))
+        CGWarpMouseCursorPosition(was)
+        print("알겠어요를 누름: \(closed), 카드 보임 \(card.isShown)")
+        exit(closed ? 0 : 1)
+    }
+    NSApplication.shared.setActivationPolicy(.accessory)
+    NSApplication.shared.run()
 } else if let path = value("--guide-shot") {
     // 안내 페이지를 밝은 모양과 어두운 모양으로 나란히 그린다. 창을 띄우지 않고 글의 줄바꿈과 길이를 본다.
     // 윗줄은 설정 창의 안쪽 폭, 아랫줄은 처음 설정 창의 안쪽 폭이다.
@@ -1933,6 +1977,19 @@ if let path = value("--transcribe") {
         let real = CGSize(width: 217, height: 30)
         room("잰 폭 217: 폭 540 가운데는 꼭 맞음", width: 540, bubble: real, true)
         room("잰 폭 217: 폭 539 가운데는 1pt 모자람", width: 539, bubble: real, false)
+
+        print("== 키보드 그림")
+        for (i, row) in KeyPicture.rows.enumerated() { check("줄 \(i + 1) 폭", "\(row.reduce(0) { $0 + $1.width })", "\(KeyPicture.span)") }
+        let ids = KeyPicture.rows.joined().map(\.id)
+        check("글쇠 이름이 겹치지 않음", "\(Set(ids).count)", "\(ids.count)")
+        @MainActor func lit(_ code: Int, _ mods: Int) -> String { KeyPicture.lit(code: code, mods: mods).sorted().joined(separator: " ") }
+        check("듣기 ⌃⌥Space", lit(kVK_Space, controlKey | optionKey), "control option space")
+        check("글 ⌃⌥Return", lit(kVK_Return, controlKey | optionKey), "control option return")
+        check("바꾼 조합 ⇧⌘K", lit(kVK_ANSI_K, shiftKey | cmdKey), "command k shift")
+        check("그림에 없는 글쇠는 조합 글쇠만", lit(kVK_Home, controlKey), "control")
+        check("그림에 없는 글쇠도 이름은 적음", KeyPicture.caps(code: kVK_Home, mods: controlKey).map(\.name).joined(separator: " "), "control home")
+        check("글 단축키 기본값", "\(Prefs.usualTypeKey(hot: (kVK_Space, controlKey | optionKey)) == (kVK_Return, controlKey | optionKey))", "true")
+        check("듣기가 ⌃⌥Return 이면 겹치지 않음", "\(Prefs.usualTypeKey(hot: (kVK_Return, controlKey | optionKey)) == (kVK_Return, controlKey | optionKey | shiftKey))", "true")
 
         // 통과해도 맺음 줄은 찍는다. 묶음 스크립트가 이 줄과 실패 줄만 걸러 본다.
         print("점검 \(checked)개 가운데 실패 \(failed)개")

@@ -8,6 +8,16 @@ enum Guide {
     /// 입술 옆 말풍선의 한 줄.
     static let hint = "입술을 \(press)"
 
+    // 말과 글 두 가지 시키는 법을 그림으로 보이는 카드의 글.
+    static let primerTitle = "립싱크에게 시키는 두 가지 방법"
+    static let primerTry = "단축키를 직접 눌러 보세요."
+    static let talkTitle = "말로 시키기"
+    static let talkRule = "입술이 켜져 있어야 소리를 듣습니다."
+    static let talkOther = "입술을 눌러도 켜지고 꺼집니다."
+    static let typeTitle = "글로 시키기"
+    static let typeRule = "입술이 켜져 있든 꺼져 있든 쓸 수 있습니다."
+    static let typeOther = "메뉴 막대의 \"글로 시키기…\"로도 열립니다."
+
     static let title = "립싱크 안내"
     /// 처음 설정에서만 제목 아래에 보인다.
     static let revisit = "설정의 \"안내\"에서 언제든 다시 볼 수 있습니다."
@@ -89,11 +99,20 @@ struct GuideView: View {
     /// 두 자리에서 이 그림이 받는 폭. 창을 띄우지 않고 그려 볼 때 쓴다.
     static let settingsWidth: CGFloat = 720 - 24 * 2, onboardingWidth: CGFloat = 720 - 28 * 2 - 14
 
+    @StateObject private var primer = PrimerModel()
+
     var body: some View {
-        // 왼쪽은 쓰는 법, 오른쪽은 지키는 것. 한눈에 갈리게 두 단으로 놓는다.
-        HStack(alignment: .top, spacing: 24) {
-            column(Guide.using)
-            column(Guide.safety)
+        VStack(alignment: .leading, spacing: 20) {
+            PrimerView(model: primer, column: 290)
+                .padding(16).frame(maxWidth: .infinity)
+                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
+                // 단축키를 바꾸고 돌아오면 바뀐 그림을 보인다.
+                .onAppear { primer.reload() }
+            // 왼쪽은 쓰는 법, 오른쪽은 지키는 것. 한눈에 갈리게 두 단으로 놓는다.
+            HStack(alignment: .top, spacing: 24) {
+                column(Guide.using)
+                column(Guide.safety)
+            }
         }
     }
 

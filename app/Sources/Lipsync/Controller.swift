@@ -47,9 +47,82 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var hint: LipsHint?
     private var hintBubble: HintBubble?
     private var modeWatch: AnyCancellable?
+    /// 말풍선을 놓을 자리가 있는지. 카드가 떠 있는 동안에는 자리가 없는 것으로 알려 둘이 함께 뜨지 않게 한다.
+    private var hintRoom = true
+    /// 말과 글 두 가지 시키는 법을 그림으로 보이는 카드. 뜨고 사라지는 조건은 말풍선과 같은 규칙을 쓰고, 해 봤다는 값만 따로 남긴다.
+    private var primer: LipsHint?
+    private var primerCard: PrimerCard?
+    /// 메뉴에서 열었거나, 둘 다 해 본 뒤 잠깐 남겨 둔 카드. 규칙과 상관없이 보인다.
+    private var primerHeld = false
+    private var primerDue = false
+    private var primerEnd: Task<Void, Never>?
+    private var primerWatch: Set<AnyCancellable> = []
+
     private func tell(_ event: LipsHint.Event) {
+        switch event {
+        // 입술을 누른 것과 말풍선의 자리는 말풍선만의 일이다. 입술이 보이는지는 카드가 따로 가려서 받는다.
+        case .pressed, .room, .character: break
+        default:
+            if event == .task || event == .mode(.working) { primerHeld = false }
+            tellPrimer(event)
+        }
+        var event = event
+        if case .room(let enough) = event {
+            hintRoom = enough
+            event = .room(enough: enough && primerCard?.isShown != true)
+        }
         guard let shown = hint?.handle(event) else { return }
         hintBubble?.set(shown)
+    }
+
+    private func tellPrimer(_ event: LipsHint.Event) {
+        if let due = primer?.handle(event) { primerDue = due }
+        showPrimer()
+    }
+
+    private func showPrimer() {
+        guard let card = primerCard else { return }
+        let was = card.isShown
+        card.set((primerDue || primerHeld) && panel.isVisible)
+        guard card.isShown != was else { return }
+        tell(.room(enough: hintRoom))
+    }
+
+    /// 카드가 떠 있는 동안 한 가지를 해 봤다. 둘 다 해 보면 잠깐 보인 뒤 닫는다.
+    private func tried(_ way: PrimerModel.Way, byKey: Bool) {
+        guard let card = primerCard, card.isShown else { return }
+        card.model.tried.insert(way)
+        if byKey { card.model.flash(way) }
+        guard card.model.tried.count == 2 else { return }
+        primerHeld = true
+        learned()
+        primerEnd?.cancel()
+        primerEnd = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2.5))
+            if !Task.isCancelled { self?.closePrimer() }
+        }
+    }
+
+    /// 두 방법을 알았다. 카드도, 입술을 누르라는 말풍선도 다시 띄우지 않는다.
+    private func learned() {
+        tellPrimer(.pressed)
+        tell(.pressed)
+    }
+
+    private func closePrimer() {
+        primerEnd?.cancel()
+        primerHeld = false
+        showPrimer()
+    }
+
+    @objc private func showGuideCard() {
+        panel.orderFrontRegardless()
+        // 답 말풍선도 입술 아래에 뜨므로 겹치지 않게 치운다.
+        model.reply = ""
+        primerEnd?.cancel()
+        primerCard?.model.tried = []
+        primerHeld = true
+        showPrimer()
     }
     /// 이번 일에서 비서가 마지막으로 누른 자리. 답을 그 근처에 띄운다.
     private var lastPoint: (at: CGPoint, when: Date)?
@@ -176,8 +249,23 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // 좁은 화면에서 입술 옆에 자리가 없으면 띄우지 않는다. 실행 시작보다 먼저 넘겨 안 띄운 것이 세어지지 않게 한다.
         bubble.onRoom = { [weak self] in self?.tell(.room(enough: $0)) }
         tell(.room(enough: bubble.hasRoom))
+        let card = PrimerCard(panel: panel)
+        primerCard = card
+        primer = LipsHint(read: { .init(done: kept.bool(forKey: "primerDone"), shows: kept.integer(forKey: "primerShows")) },
+                          write: { kept.set($0.done, forKey: "primerDone"); kept.set($0.shows, forKey: "primerShows") })
+        card.model.onClose = { [weak self] in self?.learned(); self?.closePrimer() }
+        model.$hearing.removeDuplicates().sink { [weak card] on in card?.model.hearing = on }.store(in: &primerWatch)
+        // 답이나 물음도 입술 아래에 뜬다. 그동안에는 카드를 치웠다가, 사라지면 다시 보인다.
+        model.$reply.map { !$0.isEmpty }.combineLatest(model.$question.map { $0 != nil }).map { $0 || $1 }.removeDuplicates().sink { [weak self] covered in
+            guard let self else { return }
+            if covered { self.primerHeld = false }
+            self.tellPrimer(.character(shown: !covered))
+        }.store(in: &primerWatch)
         // 입술이 숨거나 다시 보이는 것은 창이 알린다. 알림이나 글 칸으로 다시 보일 때도 말풍선이 따라온다.
-        panel.onShown = { [weak self] in self?.tell(.character(shown: $0)) }
+        panel.onShown = { [weak self] in
+            self?.tell(.character(shown: $0))
+            self?.showPrimer()
+        }
         modeWatch = model.$mode.removeDuplicates().sink { [weak self] m in self?.tell(.mode(m)) }
         buildMenus()
         registerHotKey()
@@ -230,8 +318,14 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         m.onPanel = { [weak self] on in
             if on { self?.panel.orderFrontRegardless() } else { self?.panel.orderOut(nil) }
         }
-        m.onHotKey = { [weak self] in self?.bindHotKey() ?? false }
-        m.onTypeKey = { [weak self] in self?.bindTypeKey() ?? false }
+        m.onHotKey = { [weak self] in
+            defer { self?.primerCard?.model.reload() }
+            return self?.bindHotKey() ?? false
+        }
+        m.onTypeKey = { [weak self] in
+            defer { self?.primerCard?.model.reload() }
+            return self?.bindTypeKey() ?? false
+        }
         // 새 조합을 받는 동안에는 걸어 둔 단축키를 풀어, 그 조합을 눌러도 설정 창이 받게 한다.
         m.onRecording = { [weak self] on in
             guard let self else { return }
@@ -418,6 +512,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // 입술을 눌렀다는 것만 말풍선에 알린다. 단축키나 메뉴로 바꾼 것은 알리지 않는다.
         model.onToggle = { [weak self] in
             self?.tell(.pressed)
+            self?.tried(.talk, byKey: false)
             self?.toggleListening()
         }
         model.onSubmit = { [weak self] t in self?.utterance(t, typed: true) }
@@ -1206,6 +1301,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         add("글로 시키기… (\(Prefs.typeKeyLabel))", #selector(typeRequest))
         add("캐릭터 보이기", #selector(togglePanel), on: panel.isVisible)
         menu.addItem(.separator())
+        add("사용법 보기", #selector(showGuideCard))
         add("설정…", #selector(showSettings))
         add("다시 연결", #selector(reconnect))
         menu.addItem(.separator())
@@ -1230,6 +1326,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // 빠른 규칙이 누르는 글쇠가 글 칸으로 들어가지 않게 멈춘다.
         if op.realtime { Task { await op.stopReflex("사용자가 글 칸을 엶") } }
         model.onTyping(true)
+        tried(.type, byKey: false)
+        if onboarding?.model.step == .tryIt { onboarding?.model.typed = true }
     }
     @objc private func togglePanel() {
         if panel.isVisible { panel.orderOut(nil) } else { panel.orderFrontRegardless() }
@@ -1257,7 +1355,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             var key = EventHotKeyID()
             GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil, MemoryLayout<EventHotKeyID>.size, nil, &key)
             let which = key.id
-            MainActor.assumeIsolated { if which == 2 { me.toggleTyping() } else { me.toggleListening() } }
+            MainActor.assumeIsolated {
+                if which == 2 { me.tried(.type, byKey: true); me.toggleTyping() } else { me.tried(.talk, byKey: true); me.toggleListening() }
+            }
             return noErr
         }, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), nil)
         if !bindHotKey() { show("\(Prefs.hotKeyLabel) 단축키를 다른 앱이 쓰고 있습니다. 설정에서 바꾸거나 메뉴에서 켜 주세요.") }
