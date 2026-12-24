@@ -734,10 +734,15 @@ if let path = value("--transcribe") {
     print(Brain.node(home: arguments.count > 1 ? URL(filePath: arguments[1]) : URL(filePath: NSHomeDirectory())) ?? "없음")
 } else if arguments.first == "--guard" {
     // 막는 규칙만 확인한다: --guard click|text|key <글> <묶음 ID>
-    // 지금 초점이 있는 칸의 역할과 이름을 찍는다: --guard focus <기다릴 초>. 아무것도 누르지 않는다.
+    // 지금 초점이 있는 칸의 역할과 이름을 찍는다: --guard focus <기다릴 초> [먼저 누를 글쇠 조합].
     if arguments[safe: 1] == "focus" {
         Task {
             try? await Task.sleep(for: .seconds(Double(arguments[safe: 2] ?? "") ?? 0))
+            // 셋째 값으로 글쇠 조합을 주면 그것을 한 번 누른 뒤에 읽는다(검색 칸을 여는 단축키 등).
+            if let keys = arguments[safe: 3] {
+                try? await Hands().press(Hands.parse(keys))
+                try? await Task.sleep(for: .seconds(1))
+            }
             let labels = await Elements().focusLabels()
             print(labels.isEmpty ? "초점이 있는 칸을 읽지 못함" : labels.joined(separator: " | "))
             print(Guard.searching(labels) ? "검색 칸으로 봄" : "검색 칸으로 보지 않음")
