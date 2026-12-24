@@ -167,9 +167,18 @@ enum Guard {
         // 계산기의 '삭제'는 숫자 하나를 지우는 버튼이다.
         if bundle == "com.apple.calculator" { return nil }
         // 긴 글(본문 속 문장)은 버튼 이름이 아니다.
-        return names.first { n in
-            n.count <= 40 && [words, price].contains { $0.firstMatch(in: n, range: NSRange(n.startIndex..., in: n)) != nil }
-        }.map { "'\($0)' 누르기" }
+        let caught = names.filter { n in n.count <= 40 && [words, price].contains { hit($0, n) } }
+        // 여럿이 걸리면 잃는 쪽의 이름을 앞세운다. 보내기로 보고 넘어가지 않게 한다.
+        return (caught.first(where: harms) ?? caught.first).map { "'\($0)' 누르기" }
+    }
+
+    /// 시킨 일이어도 묻는 것: 지우기, 덮어쓰기, 값 치르기, 계정과 권한, 명령 실행. 비서가 잃는 것이 없다고 적었어도 물음 글이나 누를 이름에 이런 낱말이 있으면 묻는다.
+    private static let harm = rx(#"삭제|지우|지울|지웁|제거|휴지통|비우기|덮어|대체|대치|교체|결제|구매|구입|주문|송금|이체|충전|탈퇴|해지|초기화|권한|비밀번호|암호|인증번호|명령|스크립트|\d[\d,.]*\s?[천만억]*\s?원(?!들|칙|인|래|본|격)|\b(delete|erase|remove|trash|discard|replace|overwrite|purchase|buy|pay|checkout|order|transfer|reset|password|permission)\b"#)
+    static func harms(_ what: String) -> Bool { hit(harm, what) || hit(price, what) }
+
+    /// 묻지 않고 해도 되는지. 사용자가 바로 이 일을 시켰고(asked) 비서가 잃는 것이 없다고 적었으며(harmless) 앱이 보기에도 그럴 때만이다. 전문이 딸린 물음과 일정으로 시작한 일은 넘기지 않는다.
+    static func ordered(_ what: String, asked: Bool, harmless: Bool, detail: String?, scheduled: Bool) -> Bool {
+        asked && harmless && detail == nil && !scheduled && !harms(what)
     }
 
     /// 초점이 있는 자리가 글을 써서 보내는 칸이 아닌 것이 분명한지: 검색 칸, 고르는 칸, 목록. focus 는 그 자리와 바로 위 몇 겹의 역할과 이름이다. 읽지 못해 비어 있으면 아니라고 본다.

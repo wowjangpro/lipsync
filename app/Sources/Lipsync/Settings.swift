@@ -54,11 +54,14 @@ enum Prefs {
     static var typeKey: (code: Int, mods: Int) {
         get {
             if let c = d.object(forKey: "typeKeyCode") as? Int, let m = d.object(forKey: "typeKeyMods") as? Int { return (c, m) }
-            // 듣기 단축키를 같은 조합으로 바꿔 둔 사람은 다른 기본값을 쓴다.
-            let usual = (code: kVK_Space, mods: controlKey | optionKey | shiftKey)
-            return hotKey == usual ? (kVK_Return, controlKey | optionKey | shiftKey) : usual
+            return usualTypeKey(hot: hotKey)
         }
         set { d.set(newValue.code, forKey: "typeKeyCode"); d.set(newValue.mods, forKey: "typeKeyMods") }
+    }
+    /// 글 칸 단축키를 고르지 않은 사람이 쓰는 값. Space 는 말, Return 은 글이다. 듣기 단축키를 같은 조합으로 바꿔 둔 사람은 다른 값을 쓴다.
+    static func usualTypeKey(hot: (code: Int, mods: Int)) -> (code: Int, mods: Int) {
+        let usual = (code: kVK_Return, mods: controlKey | optionKey)
+        return hot == usual ? (kVK_Return, controlKey | optionKey | shiftKey) : usual
     }
     static var hotKeyLabel: String { label(hotKey) }
     static var typeKeyLabel: String { label(typeKey) }

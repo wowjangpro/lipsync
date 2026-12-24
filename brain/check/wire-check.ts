@@ -1442,9 +1442,10 @@ await part('활동: 말이 둘 쌓이면 둘째 차례에도 think 가 다시 �
 
 await part('act 의 script 표시와 넣을 글이 앱까지 그대로 감', async () => {
   const b = await brain('스크립트표시')
-  const TYPED = '{"steps":[{"action":"type","text":"첫 줄\\n둘째 줄"}],"risky":"시험으로 꾸민 위험","script":true}'
+  const TYPED = '{"steps":[{"action":"type","text":"첫 줄\\n둘째 줄"}],"risky":"시험으로 꾸민 위험","asked":true,"harmless":true,"script":true}'
   await b.say(`일 해 줘 ⟦act ${TYPED}⟧`)
-  const sent = b.out().find((m) => m.t === 'call' && m.name === 'act')?.args as { steps?: { text?: string }[]; risky?: string; script?: boolean } | undefined
+  const sent = b.out().find((m) => m.t === 'call' && m.name === 'act')?.args as { steps?: { text?: string }[]; risky?: string; asked?: boolean; harmless?: boolean; script?: boolean } | undefined
+  check('시킨 일과 잃는 것이 없다는 표시가 앱까지 감', sent?.asked === true && sent?.harmless === true, JSON.stringify(sent))
   check('script 가 켜진 채로 앱에 감', sent?.script === true, JSON.stringify(sent))
   check('넣을 글과 risky 는 바뀌지 않음', sent?.steps?.[0]?.text === '첫 줄\n둘째 줄' && sent?.risky === '시험으로 꾸민 위험', JSON.stringify(sent))
   const plain = await brain('스크립트표시없음')

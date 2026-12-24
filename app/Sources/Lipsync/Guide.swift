@@ -8,6 +8,16 @@ enum Guide {
     /// 입술 옆 말풍선의 한 줄.
     static let hint = "입술을 \(press)"
 
+    // 말과 글 두 가지 시키는 법을 그림으로 보이는 카드의 글.
+    static let primerTitle = "립싱크에게 시키는 두 가지 방법"
+    static let primerTry = "단축키를 직접 눌러 보세요."
+    static let talkTitle = "말로 시키기"
+    static let talkRule = "입술이 켜져 있어야 소리를 듣습니다."
+    static let talkOther = "입술을 눌러도 켜지고 꺼집니다."
+    static let typeTitle = "글로 시키기"
+    static let typeRule = "입술이 켜져 있든 꺼져 있든 쓸 수 있습니다."
+    static let typeOther = "메뉴 막대의 \"글로 시키기…\"로도 열립니다."
+
     static let title = "립싱크 안내"
     /// 처음 설정에서만 제목 아래에 보인다.
     static let revisit = "설정의 \"안내\"에서 언제든 다시 볼 수 있습니다."
@@ -56,7 +66,7 @@ enum Guide {
         Part(title: "보안과 사생활", icon: "lock.shield", lines: [
             Line(head: "Claude 로 보내는 것", body: "일하는 동안의 화면 그림, 화면의 글자, 받아쓴 말이 Claude 로 전송됩니다. 익힌 사용법과 지난 작업 기록의 글도 함께 실립니다. 웹을 찾을 때는 검색어와 읽는 주소가 밖으로 나갑니다."),
             Line(head: "보내지 않는 것, 가리는 것", body: "앱에는 소리를 다른 곳으로 보내는 코드가 없습니다. 말은 macOS 의 받아쓰기로 글이 되고, 목소리는 특징 값만 이 맥에 둡니다. 일하는 프로그램이 아닌 창은 화면 그림에서 회색으로 가립니다(기본 켬). \"이 창은 보지 마\"라고 하면 그 창도 가립니다."),
-            Line(head: "승인을 받는 일", body: "묻는 창에 무엇을 하려는지가 물음 한 문장으로 나옵니다. 보내기, 지우기, 결제처럼 되돌릴 수 없는 일은 승인을 받은 뒤에 합니다. 그런 일인지는 Claude 가 판단하고, 앱도 단추 이름과 글쇠를 따로 봅니다. 둘 다 놓칠 수 있습니다. 일정으로 건 일은 걸 때 허락한 범위 안이면 다시 묻지 않습니다."),
+            Line(head: "승인을 받는 일", body: "묻는 창에 무엇을 하려는지가 물음 한 문장으로 나옵니다. \"메시지 보내 줘\", \"등록해 줘\"처럼 바로 시킨 일은 묻지 않고 합니다. 지우기, 덮어쓰기, 결제, 계정과 권한에 관한 일은 시켰어도 묻고, 시키지 않은 보내기도 묻습니다. 그런 일인지는 Claude 가 판단하고, 앱도 단추 이름과 글쇠를 따로 봅니다. 둘 다 놓칠 수 있습니다. 일정으로 건 일은 걸 때 허락한 범위 안이면 다시 묻지 않습니다."),
             Line(head: "승인해도 하지 않는 일", body: "맥 끄기·재시동·로그아웃, 디스크 지우기와 포맷, 맥 초기화, 관리자 권한 얻기는 하지 않습니다. 터미널, 스크립트 편집기, 코드 편집기, 개발자 도구로 명령이나 코드를 실행하는 것도 기본으로 막습니다(설정 > 안전과 사생활). Claude 에게 준 지침과 앱의 검사 두 겹이며, 앱의 검사는 정해진 이름과 무늬만 봅니다."),
             Line(head: "토큰과 기록", body: "Claude 토큰은 로그인 키체인에 저장하고 파일로 쓰지 않습니다. 작업 기록에는 시킨 말과 한 일만 남기고 30일 뒤 지웁니다. 입력한 글의 내용과 화면은 남기지 않습니다. 설정 > 일과 기억에서 열어 보거나 모두 지울 수 있습니다."),
         ]),
@@ -89,11 +99,20 @@ struct GuideView: View {
     /// 두 자리에서 이 그림이 받는 폭. 창을 띄우지 않고 그려 볼 때 쓴다.
     static let settingsWidth: CGFloat = 720 - 24 * 2, onboardingWidth: CGFloat = 720 - 28 * 2 - 14
 
+    @StateObject private var primer = PrimerModel()
+
     var body: some View {
-        // 왼쪽은 쓰는 법, 오른쪽은 지키는 것. 한눈에 갈리게 두 단으로 놓는다.
-        HStack(alignment: .top, spacing: 24) {
-            column(Guide.using)
-            column(Guide.safety)
+        VStack(alignment: .leading, spacing: 20) {
+            PrimerView(model: primer, column: 290)
+                .padding(16).frame(maxWidth: .infinity)
+                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
+                // 단축키를 바꾸고 돌아오면 바뀐 그림을 보인다.
+                .onAppear { primer.reload() }
+            // 왼쪽은 쓰는 법, 오른쪽은 지키는 것. 한눈에 갈리게 두 단으로 놓는다.
+            HStack(alignment: .top, spacing: 24) {
+                column(Guide.using)
+                column(Guide.safety)
+            }
         }
     }
 

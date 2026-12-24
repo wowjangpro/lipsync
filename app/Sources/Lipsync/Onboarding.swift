@@ -50,6 +50,8 @@ final class OnboardingModel: ObservableObject {
     /// 화면 기록은 켜도 다시 시작하기 전에는 켜진 것으로 보이지 않는다.
     @Published var askedScreen = false
     @Published var tried = false
+    /// 글 칸을 열어 봤다.
+    @Published var typed = false
     @Published var heard = ""
 
     /// 로그인에 쓸 명령.
@@ -366,6 +368,21 @@ struct OnboardingView: View {
             .font(.system(size: 13)).padding(.top, 16)
             Text(Guide.lips)
                 .font(.system(size: 12)).foregroundStyle(.secondary).padding(.top, 10)
+            Divider().padding(.vertical, 14)
+            HStack(alignment: .top, spacing: 18) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("글로도 시켜 보세요").font(.system(size: 15, weight: .bold))
+                    Text("이 단축키를 누르면 입술 아래에 글 칸이 열립니다. \(Guide.typeRule)")
+                        .font(.system(size: 12.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    KeyCaps(code: Prefs.typeKey.code, mods: Prefs.typeKey.mods, pressed: model.typed)
+                    if model.typed {
+                        Label("글 칸이 열렸습니다. 시킬 일을 쓰고 Return 을 누르세요.", systemImage: "checkmark.circle.fill")
+                            .font(.system(size: 12.5)).foregroundStyle(.green)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                KeyboardView(code: Prefs.typeKey.code, mods: Prefs.typeKey.mods, width: 272, pressed: model.typed)
+            }
         }
     }
 

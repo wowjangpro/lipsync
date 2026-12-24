@@ -1,5 +1,6 @@
 import AVFoundation
 import AppKit
+import Carbon.HIToolbox
 import SwiftUI
 
 setvbuf(stdout, nil, _IOLBF, 0)
@@ -790,6 +791,49 @@ if let path = value("--transcribe") {
         }
     }
     exit(0)
+} else if let dir = value("--primer-live") {
+    // 시키는 법 카드를 실제로 띄워 찍는다. 글 칸을 열어도 겹치지 않는지, 단추가 눌리는지 본다.
+    Task { @MainActor in
+        let m = PanelModel(), panel = StatusPanel(model: m, wave: Wave())
+        m.onTyping = { panel.typing($0) }
+        panel.place(); panel.orderFrontRegardless()
+        let card = PrimerCard(panel: panel)
+        card.model.hearing = false
+        var closed = false
+        card.model.onClose = { closed = true; card.set(false) }
+        card.set(true)
+        @MainActor func shot(_ name: String) async {
+            try? await Task.sleep(for: .seconds(0.6))
+            let f = card.frame.insetBy(dx: -20, dy: 0), top = NSScreen.screens.first?.frame.height ?? 0
+            let t = Process()
+            t.executableURL = URL(filePath: "/usr/sbin/screencapture")
+            t.arguments = ["-x", "-R", "\(Int(f.minX)),\(Int(top - panel.frame.maxY)),\(Int(f.width)),\(Int(panel.frame.maxY - f.minY + 20))", "\(dir)/primer-\(name).png"]
+            try? t.run(); t.waitUntilExit()
+        }
+        await shot("off")
+        m.mode = .listening; m.hearing = true; card.model.hearing = true
+        card.model.tried = [.talk, .type]; card.model.pressed = .type
+        m.onTyping(true)
+        await shot("typing")
+        print("카드 \(card.frame), 입술과 글 칸 \(panel.solid), 겹침 \(card.frame.intersects(panel.solid)), 글쇠 받음 \(panel.isKeyWindow)")
+        m.onTyping(false)
+        // 단추의 자리: 카드의 오른쪽 아래.
+        let top = NSScreen.screens.first?.frame.height ?? 0, was = CGEvent(source: nil)?.location ?? .zero
+        let at = CGPoint(x: card.frame.maxX - 60, y: top - card.frame.minY - 32)
+        let src = CGEventSource(stateID: .hidSystemState)
+        for type in [CGEventType.leftMouseDown, .leftMouseUp] {
+            let e = CGEvent(mouseEventSource: src, mouseType: type, mouseCursorPosition: at, mouseButton: .left)
+            e?.setIntegerValueField(.mouseEventClickState, value: 1)
+            e?.post(tap: .cghidEventTap)
+            try? await Task.sleep(for: .seconds(0.15))
+        }
+        try? await Task.sleep(for: .seconds(0.4))
+        CGWarpMouseCursorPosition(was)
+        print("알겠어요를 누름: \(closed), 카드 보임 \(card.isShown)")
+        exit(closed ? 0 : 1)
+    }
+    NSApplication.shared.setActivationPolicy(.accessory)
+    NSApplication.shared.run()
 } else if let path = value("--guide-shot") {
     // 안내 페이지를 밝은 모양과 어두운 모양으로 나란히 그린다. 창을 띄우지 않고 글의 줄바꿈과 길이를 본다.
     // 윗줄은 설정 창의 안쪽 폭, 아랫줄은 처음 설정 창의 안쪽 폭이다.
@@ -898,6 +942,64 @@ if let path = value("--transcribe") {
         }
     }
     exit(0)
+} else if arguments.first == "--type-check" {
+    // 글로 시키는 칸에 글쇠를 넣어 본다. 글쇠는 이 프로세스에만 보내므로 다른 앱으로 새지 않는다. 지금 켜진 입력기를 그대로 거친다.
+    Task { @MainActor in
+        let m = PanelModel(), panel = StatusPanel(model: m, wave: Wave())
+        var sent: [String] = [], count = 0, wrong = 0
+        m.onTyping = { panel.typing($0) }
+        m.onSubmit = { sent.append($0) }
+        panel.place(); panel.orderFrontRegardless()
+        func rest(_ s: Double) async { try? await Task.sleep(for: .seconds(s)) }
+        @MainActor func press(_ keys: [CGKeyCode]) async {
+            for k in keys {
+                for down in [true, false] {
+                    let e = CGEvent(keyboardEventSource: nil, virtualKey: k, keyDown: down)
+                    e?.flags = []
+                    e?.postToPid(getpid())
+                    await rest(0.03)
+                }
+                await rest(0.05)
+            }
+            await rest(0.15)
+        }
+        @MainActor func expect(_ name: String, _ ok: Bool) {
+            count += 1
+            if !ok { wrong += 1 }
+            print("\(ok ? "맞음" : "틀림") | \(name) | 글 '\(m.draft)' 초점 \(panel.firstResponder is NSTextView) 창 \(panel.isKeyWindow)")
+        }
+        // 두벌식이면 '한', 영문이면 'gks'.
+        let word: [CGKeyCode] = [5, 40, 1], back: CGKeyCode = 51
+        await rest(0.5)
+        m.onTyping(true); await rest(0.4)
+        await press(word)
+        let one = m.draft
+        expect("열고 침", !one.isEmpty)
+        await press([back, back, back, back])
+        expect("모두 지움", m.draft.isEmpty)
+        await press(word)
+        expect("지운 뒤 다시 침", m.draft == one)
+        panel.makeFirstResponder(nil); await rest(0.2)
+        await press(word)
+        expect("초점이 풀린 뒤에도 이어서 침", m.draft == one + one)
+        m.step = "다른 단계"; m.hearing.toggle(); await rest(0.2)
+        await press(word)
+        expect("다시 그린 뒤 침", m.draft == one + one + one)
+        await press([53]); await rest(0.3)
+        expect("Esc 로 닫아도 글이 남음", !m.typing && m.draft == one + one + one)
+        m.onTyping(true); await rest(0.4)
+        await press(word)
+        expect("다시 열어 이어 씀", m.draft == one + one + one + one)
+        await press([36]); await rest(0.3)
+        expect("Return 으로 보냄", !m.typing && m.draft.isEmpty && sent == [one + one + one + one])
+        m.onTyping(true); await rest(0.4)
+        await press(word)
+        expect("보낸 뒤 다시 열어 침", m.draft == one)
+        print("\(count)개 가운데 틀림 \(wrong)개")
+        exit(wrong == 0 ? 0 : 1)
+    }
+    NSApplication.shared.setActivationPolicy(.accessory)
+    NSApplication.shared.run()
 } else if let dir = value("--panel-live") {
     // 떠 있는 창을 실제로 띄워 상태를 바꿔 가며 찍는다. 입술이 제자리에 있는지, 잘리지 않는지, 빈 곳이 눌리는지 본다.
     Task { @MainActor in
@@ -1561,6 +1663,23 @@ if let path = value("--transcribe") {
         check("이름에 research 가 든 한 줄 칸", enter("AXTextField", "research"), "물음")
         check("초점을 읽지 못함", enter(), "물음")
 
+        // 바로 시킨 일은 묻지 않는다. 잃는 일, 전문이 딸린 물음, 일정으로 시작한 일은 시킨 일이어도 묻는다.
+        func ordered(_ what: String, asked: Bool = true, harmless: Bool = true, detail: String? = nil, scheduled: Bool = false) -> String {
+            Guard.ordered(what, asked: asked, harmless: harmless, detail: detail, scheduled: scheduled) ? "묻지 않음" : "물음"
+        }
+        check("시킨 메시지 보내기", ordered("김민수 님에게 이 메시지를 보낼까요?"), "묻지 않음")
+        check("시킨 등록", ordered("이 일정을 등록할까요?"), "묻지 않음")
+        check("시킨 일의 보내기 단추", ordered("'보내기' 누르기"), "묻지 않음")
+        check("시킨 일의 보내기 단축키", ordered("보내기 단축키 누르기"), "묻지 않음")
+        check("시키지 않은 보내기", ordered("김민수 님에게 이 메시지를 보낼까요?", asked: false), "물음")
+        check("비서가 잃는 것이 있다고 본 일", ordered("이 설정으로 바꿀까요?", harmless: false), "물음")
+        check("일정으로 시작한 일", ordered("이 메시지를 보낼까요?", scheduled: true), "물음")
+        check("전문이 딸린 일", ordered("이 글을 넣을까요?", detail: "ls"), "물음")
+        for what in ["메모 3개를 지울까요?", "'삭제' 누르기", "기존 파일을 덮어쓸까요?", "9,900원을 보낼까요?", "'결제하기' 누르기", "'Delete' 누르기", "터미널 명령 실행", "파일을 휴지통으로 옮기기", "이 폴더의 권한을 바꿀까요?"] {
+            check("시켰어도 묻는 일: \(what)", ordered(what), "물음")
+        }
+        check("보내기와 삭제가 함께 걸리면 삭제를 앞세움", Guard.click(names: ["보내기", "삭제"], bundle: "com.apple.mail") ?? "없음", "'삭제' 누르기")
+
         // 비서가 적을 수 있는 가장 긴 글(두뇌의 도구 뜻풀이가 막는 길이)과 전문, 안내까지 모두 붙은 창.
         func long(_ n: Int) -> String { String(String(repeating: "가나다라 마바사아 ", count: n).prefix(n)) }
         @MainActor func height(_ a: Ask, note: Bool, save: String? = nil) -> CGFloat {
@@ -1858,6 +1977,19 @@ if let path = value("--transcribe") {
         let real = CGSize(width: 217, height: 30)
         room("잰 폭 217: 폭 540 가운데는 꼭 맞음", width: 540, bubble: real, true)
         room("잰 폭 217: 폭 539 가운데는 1pt 모자람", width: 539, bubble: real, false)
+
+        print("== 키보드 그림")
+        for (i, row) in KeyPicture.rows.enumerated() { check("줄 \(i + 1) 폭", "\(row.reduce(0) { $0 + $1.width })", "\(KeyPicture.span)") }
+        let ids = KeyPicture.rows.joined().map(\.id)
+        check("글쇠 이름이 겹치지 않음", "\(Set(ids).count)", "\(ids.count)")
+        @MainActor func lit(_ code: Int, _ mods: Int) -> String { KeyPicture.lit(code: code, mods: mods).sorted().joined(separator: " ") }
+        check("듣기 ⌃⌥Space", lit(kVK_Space, controlKey | optionKey), "control option space")
+        check("글 ⌃⌥Return", lit(kVK_Return, controlKey | optionKey), "control option return")
+        check("바꾼 조합 ⇧⌘K", lit(kVK_ANSI_K, shiftKey | cmdKey), "command k shift")
+        check("그림에 없는 글쇠는 조합 글쇠만", lit(kVK_Home, controlKey), "control")
+        check("그림에 없는 글쇠도 이름은 적음", KeyPicture.caps(code: kVK_Home, mods: controlKey).map(\.name).joined(separator: " "), "control home")
+        check("글 단축키 기본값", "\(Prefs.usualTypeKey(hot: (kVK_Space, controlKey | optionKey)) == (kVK_Return, controlKey | optionKey))", "true")
+        check("듣기가 ⌃⌥Return 이면 겹치지 않음", "\(Prefs.usualTypeKey(hot: (kVK_Return, controlKey | optionKey)) == (kVK_Return, controlKey | optionKey | shiftKey))", "true")
 
         // 통과해도 맺음 줄은 찍는다. 묶음 스크립트가 이 줄과 실패 줄만 걸러 본다.
         print("점검 \(checked)개 가운데 실패 \(failed)개")

@@ -15,6 +15,10 @@ final class Operator {
     var approve: (Ask) async -> Bool = { _ in false }
     /// 이번 조작 묶음에서 비서가 되돌릴 수 없다고 적은 일을 사용자가 직접 시켰는지.
     private var askedByUser = false
+    /// 비서가 이번 묶음에 잃는 것이 없다고 적었는지(보내기, 올리기, 등록처럼 더하기만 하는 일).
+    private var harmless = false
+    /// 일정으로 시작한 일을 하는 중인지. 사용자가 자리에 없을 수 있어 미리 허락한 범위를 감독이 본다.
+    var scheduled: () -> Bool = { false }
     /// 우리 상태 바가 그 점을 가리면 비켜 준다.
     var clearWay: (CGPoint) -> Void = { _ in }
     /// 점검 실행에서 단계별 시간을 남긴다.
@@ -42,6 +46,8 @@ final class Operator {
     private var shown: [String] = []
     /// 이번 묶음에서 사용자가 승인한 것. 결과에 적어 두뇌가 밖으로 나간 것으로 남기게 한다.
     private var approved: [String] = []
+    /// 이번 묶음에서 사용자가 시킨 말로 보아 묻지 않고 한 것. 이것도 밖으로 나간 것으로 남긴다.
+    private var ordered: [String] = []
     /// 방금 사용자가 승인한, 비서가 스스로 알린 일. 같은 일의 확인 단계에서 다시 묻지 않는 데 쓴다.
     private var lastApproval: (what: String, at: Date)?
     /// 비서가 마지막으로 조작한 창.
@@ -965,6 +971,8 @@ final class Operator {
         let voice = voiceCount
         actVoice = voice
         askedByUser = args["asked"] as? Bool ?? false
+        harmless = args["harmless"] as? Bool ?? false
+        ordered = []
         let before = frontWindow()?.id
         // 조작과 조작 사이에 사용자가 다른 창으로 옮겨 갔으면, 비서의 창은 지난번에 쓰던 창이다.
         var mine = hands.lastUserPress > seenAt ? (myWindow ?? before) : before
@@ -992,7 +1000,8 @@ final class Operator {
         case .ask(let what, let said, let detail, let texts):
             do {
                 try await confirm(what, said: said, detail: detail)
-                cleared = said
+                // 묻지 않고 넘긴 묶음은 승인받은 것이 아니다. 단계마다 누를 이름을 다시 보아 지우기나 결제면 묻는다.
+                cleared = said && ordered.isEmpty
                 shown = texts
             } catch let e as Failure {
                 log.append("실행하지 않음: \(e.localizedDescription)")
@@ -1080,6 +1089,7 @@ final class Operator {
             }
         }
         log += approved.map { "승인을 받아 실행함: \($0)" }
+        if !failed { log += ordered.map { "시킨 말에 따라 묻지 않고 실행함: \($0)" } }
         return Report(text: log.joined(separator: "\n") + "\n\n[현재 화면]\n" + o.text, image: o.image, failed: failed, place: await place())
     }
 
@@ -1480,6 +1490,12 @@ final class Operator {
         let again = said && lastApproval.map { $0.what == what && Date().timeIntervalSince($0.at) < 180 } ?? false
         if Guard.skips(detail: detail, shown: shown, cleared: cleared, again: again) {
             if detail == nil, !cleared { lastApproval = (what, Date()) }
+            return
+        }
+        if Guard.ordered(what, asked: askedByUser, harmless: harmless, detail: detail, scheduled: scheduled()) {
+            trace("묻지 않음(시킨 일): \(what)")
+            // 묶음 머리에서 적은 글이 있으면 단계마다 되풀이해 적지 않는다.
+            if ordered.isEmpty { ordered.append(what) }
             return
         }
         let ask = Ask(what: what, asked: detail == nil && said && askedByUser && !Guard.pays(what), detail: detail, app: front?.localizedName ?? "")
