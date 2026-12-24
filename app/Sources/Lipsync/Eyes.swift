@@ -398,10 +398,29 @@ final class Lens: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendabl
     }
 }
 
+/// 알림에 다는 단추. 꺼진 권한의 설정이나, 처음 설정의 Node.js 단계를 연다.
+enum Remedy {
+    /// 처음 설정의 Node.js 단계를 여는 일. 앱이 뜰 때 채운다.
+    @MainActor static var onNode: () -> Void = {}
+    case touch, screen, mic, node
+    private var permission: OnboardingModel.Permission? {
+        switch self {
+        case .touch: .touch
+        case .screen: .screen
+        case .mic: .mic
+        case .node: nil
+        }
+    }
+    var label: String { permission.map { "\($0.rawValue) 설정 열기" } ?? "Node.js 설치하기" }
+    @MainActor func open() {
+        if let permission { permission.openSettings() } else { Self.onNode() }
+    }
+}
+
 struct Failure: LocalizedError {
     let message: String
-    /// 이 권한을 켜면 풀리는 문제일 때. 알릴 때 그 설정을 여는 단추를 함께 보여 준다.
-    var fix: OnboardingModel.Permission?
-    init(_ message: String, fix: OnboardingModel.Permission? = nil) { self.message = message; self.fix = fix }
+    /// 사용자가 무엇을 하면 풀리는 문제일 때. 알릴 때 그것을 여는 단추를 함께 보여 준다.
+    var fix: Remedy?
+    init(_ message: String, fix: Remedy? = nil) { self.message = message; self.fix = fix }
     var errorDescription: String? { message }
 }

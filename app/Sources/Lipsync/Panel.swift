@@ -71,6 +71,10 @@ final class PanelModel: ObservableObject {
     @Published var questionNote: String?
     /// 물음 아래에 따로 보이는 전문. 넣으려는 스크립트 글이다.
     @Published var questionDetail: String?
+    /// 물음 아래의 설명. 어디서 왜 하는지, 승인하거나 취소하면 어떻게 되는지.
+    @Published var questionRows: [Ask.Row] = []
+    /// 답을 기다리는 초. 지나면 취소로 본다.
+    @Published var questionWait = 45
     /// 승인 창에서 승인을 앞세울지. 사용자가 바로 그 일을 시켰을 때만 그렇고, 아니면 안전한 쪽인 취소를 앞세운다.
     @Published var favorsApprove = false
     @Published var draft = ""
@@ -238,6 +242,14 @@ struct PanelView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     if let q = model.question {
                         Text("실행할까요? \(q)").font(.system(size: 13, weight: .semibold)).foregroundStyle(.white).fixedSize(horizontal: false, vertical: true)
+                        ForEach(model.questionRows, id: \.head) { r in
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Text(r.head).foregroundStyle(.white.opacity(0.6)).frame(width: 52, alignment: .leading)
+                                // 자르지 않는다. 잘린 끝에 정작 중요한 것이 있을 수 있다.
+                                Text(r.body).foregroundStyle(.white.opacity(0.95)).fixedSize(horizontal: false, vertical: true)
+                            }
+                            .font(.system(size: 12))
+                        }
                         if let note = model.questionNote {
                             Text(note).font(.caption).foregroundStyle(.white.opacity(0.8)).fixedSize(horizontal: false, vertical: true)
                         }
@@ -263,6 +275,7 @@ struct PanelView: View {
                             .buttonStyle(.plain)
                         }
                         .padding(.top, 2)
+                        Text("\(model.questionWait)초 안에 답이 없으면 취소합니다").font(.caption).foregroundStyle(.white.opacity(0.55)).frame(maxWidth: .infinity)
                     }
                     if model.todos.count > 1, model.questionDetail == nil {
                         ForEach(model.todos.suffix(5).indices, id: \.self) { i in
@@ -417,7 +430,8 @@ struct Avatar: View {
 /// 다른 앱의 포커스를 뺏지 않는 떠 있는 상태 바.
 final class StatusPanel: NSPanel {
     /// 창의 크기. 내용이 가장 클 때(승인 요청과 할 일 목록)도 들어가도록 넉넉히 잡는다.
-    static let size = CGSize(width: 420, height: 340)
+    /// 내용보다 넉넉하게 둔다. 승인 창은 설명과 전문이 함께 붙으면 길어지고, 넘치면 단추가 잘린다. 빈 곳은 눌리지 않는다.
+    static let size = CGSize(width: 420, height: 720)
     /// 창의 위 끝은 메뉴 막대 바로 밑에 둔다. 더 올리면 입술의 빛이 메뉴 막대에 반듯하게 잘려 네모처럼 보인다.
     static let lift: CGFloat = 3
     var wantsKey = false

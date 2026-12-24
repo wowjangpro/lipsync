@@ -5,7 +5,9 @@ import SwiftUI
 /// 처음 설정의 상태. 첫 명령이 성공할 때까지 꼭 필요한 것만 다룬다.
 @MainActor
 final class OnboardingModel: ObservableObject {
-    enum Step: Int, CaseIterable { case welcome, connect, permissions, tryIt, guide }
+    enum Step: Int, CaseIterable { case welcome, node, connect, permissions, tryIt, guide }
+    /// 두뇌를 돌릴 Node.js 를 찾았는지.
+    enum Node: Equatable { case looking, missing, found(String) }
     enum Link { case waiting, running, connected, failed(String) }
     enum Permission: String, CaseIterable, Identifiable {
         case touch = "손쉬운 사용", screen = "화면 및 시스템 오디오 녹음", mic = "마이크"
@@ -39,6 +41,11 @@ final class OnboardingModel: ObservableObject {
 
     @Published var step = Step.welcome
     @Published var link = Link.waiting
+    @Published private(set) var node = Node.looking
+    /// 설치 명령이 어디까지 갔는지.
+    @Published private(set) var install = Link.waiting
+    /// 이번 설정에서 Node.js 가 없었던 적이 있다. 그때만 Node.js 단계를 보인다.
+    @Published private(set) var lackedNode = false
     @Published var granted: [Permission: Bool] = [:]
     /// 화면 기록은 켜도 다시 시작하기 전에는 켜진 것으로 보이지 않는다.
     @Published var askedScreen = false
@@ -47,10 +54,14 @@ final class OnboardingModel: ObservableObject {
 
     /// 로그인에 쓸 명령.
     var command: (path: String, args: [String]) = ("", [])
+    /// Node.js 를 설치하는 명령.
+    var nodeCommand: (path: String, args: [String]) = ("", [])
     var autostart = false
     var onToken: (String) -> Bool = { _ in false }
     var onPaste: () -> Void = {}
     var onListen: () -> Void = {}
+    /// Node.js 를 찾았다.
+    var onNode: () -> Void = {}
     var onRestart: () -> Void = {}
     var onFinish: () -> Void = {}
     private var poll: Timer?
@@ -62,7 +73,37 @@ final class OnboardingModel: ObservableObject {
         poll?.invalidate()
         poll = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.refresh() } }
     }
-    func stopWatching() { poll?.invalidate() }
+    func stopWatching() { poll?.invalidate(); nodeWatch?.cancel() }
+
+    private var nodeWatch: Task<Void, Never>?
+    /// Node.js 를 찾을 때까지 2초마다 본다. 설치가 끝나면 사용자가 아무것도 누르지 않아도 알아차린다.
+    func watchNode() {
+        nodeWatch?.cancel()
+        nodeWatch = Task { [weak self] in
+            while !Task.isCancelled {
+                // 설치된 것마다 판을 물어보느라 잠깐 걸린다. 화면을 멈추지 않게 따로 돌린다.
+                let path = await Task.detached { Brain.node() }.value
+                guard !Task.isCancelled, let self else { return }
+                self.looked(path)
+                if path != nil { return }
+                try? await Task.sleep(for: .seconds(2))
+            }
+        }
+    }
+    /// 찾아본 결과를 받는다. 없으면 nil.
+    func looked(_ path: String?) {
+        guard let path else {
+            lackedNode = true
+            if node != .missing { node = .missing }
+            return
+        }
+        node = .found(path)
+        onNode()
+    }
+    /// 진행 막대에 보일 단계. Node.js 가 처음부터 있으면 그 단계는 없다.
+    var steps: [Step] { Step.allCases.filter { $0 != .node || lackedNode || step == .node } }
+    /// 지나칠 단계. 아직 찾는 중이면 지나치지 않고 기다린다.
+    private func skips(_ s: Step) -> Bool { if s == .node, case .found = node { true } else { false } }
     private func refresh() { for p in Permission.allCases where granted[p] != p.granted { granted[p] = p.granted } }
 
     func ask(_ p: Permission) {
@@ -84,21 +125,33 @@ final class OnboardingModel: ObservableObject {
         p.openSettings()
     }
 
+    /// 설치 터미널의 결과. 설치하다 다음 단계로 넘어가면 그 뒤에 끊긴 결과가 오므로, 지금 단계로 가리지 않고 로그인과 따로 받는다.
+    func installed(_ o: LoginTerminal.Outcome) {
+        switch o {
+        case .started: install = .running
+        // 정말 쓸 수 있는지는 찾아보고 정한다.
+        case .installed: install = .connected; watchNode()
+        case .failed(let why): install = .failed(why)
+        case .token: break
+        }
+    }
+
     func outcome(_ o: LoginTerminal.Outcome) {
         switch o {
         case .started: link = .running
         case .token(let t): link = onToken(t) ? .connected : .failed("키체인에 저장하지 못했습니다.")
         case .failed(let why): link = .failed(why)
+        case .installed: break
         }
     }
 
     func next() {
-        guard let n = Step(rawValue: step.rawValue + 1) else { return onFinish() }
+        guard let n = Step.allCases.first(where: { $0.rawValue > step.rawValue && !skips($0) }) else { return onFinish() }
         step = n
         if n == .permissions { watchPermissions() }
         if n == .tryIt { onListen() }
     }
-    func back() { if let b = Step(rawValue: step.rawValue - 1) { step = b } }
+    func back() { if let b = Step.allCases.last(where: { $0.rawValue < step.rawValue && !skips($0) }) { step = b } }
 }
 
 struct OnboardingView: View {
@@ -108,7 +161,7 @@ struct OnboardingView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
-                ForEach(OnboardingModel.Step.allCases, id: \.self) { s in
+                ForEach(model.steps, id: \.self) { s in
                     Capsule().fill(s.rawValue <= model.step.rawValue ? accent : Color.secondary.opacity(0.25)).frame(height: 4)
                 }
             }
@@ -116,6 +169,7 @@ struct OnboardingView: View {
             Group {
                 switch model.step {
                 case .welcome: welcome
+                case .node: node
                 case .connect: connect
                 case .permissions: permissions
                 case .tryIt: tryIt
@@ -140,6 +194,7 @@ struct OnboardingView: View {
     /// 다음으로 넘어가도 되는지.
     private var ready: Bool {
         switch model.step {
+        case .node: if case .found = model.node { true } else { false }
         case .connect: if case .connected = model.link { true } else { false }
         case .permissions: model.allGranted
         case .tryIt: model.tried
@@ -149,6 +204,7 @@ struct OnboardingView: View {
     /// 막힌 단계에서 건너뛰는 길.
     private var skip: String? {
         switch model.step {
+        case .node where model.node == .missing: "나중에 설치하기"
         case .permissions where !model.allGranted: "나중에 켜기"
         case .tryIt where !model.tried: "건너뛰기"
         default: nil
@@ -188,6 +244,41 @@ struct OnboardingView: View {
             row("eye", "화면을 봅니다", "일하는 동안의 화면 그림과 글자가 Claude 로 전송됩니다. 보이고 싶지 않은 창은 \"이 창은 보지 마\"라고 하면 가립니다.")
             row("hand.raised", "위험한 일은 먼저 묻습니다", "보내기, 지우기, 결제처럼 되돌릴 수 없는 일은 승인을 받은 뒤에만 합니다.")
             row("lock", Guide.recordsHead, Guide.recordsBody)
+        }
+    }
+
+    private var node: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            title("Node.js 설치", Guide.nodeWhy)
+            LoginTerminal(job: .node, command: model.nodeCommand, autostart: model.autostart) { model.installed($0) }
+                .frame(height: 270)
+                .padding(10)
+                .background(Color(red: 0.07, green: 0.06, blue: 0.10))
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.secondary.opacity(0.3)))
+            HStack(spacing: 8) {
+                switch (model.node, model.install) {
+                case (.found, _):
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                    Text("Node.js 를 찾았습니다. 다음으로 넘어가세요.")
+                case (.looking, _):
+                    ProgressView().controlSize(.small)
+                    Text("Node.js 를 찾는 중…").foregroundStyle(.secondary)
+                case (.missing, .running), (.missing, .connected):
+                    ProgressView().controlSize(.small)
+                    Text("설치하는 중입니다.").foregroundStyle(.secondary)
+                case (.missing, .failed(let why)):
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    Text(why)
+                case (.missing, .waiting):
+                    Image(systemName: "return").foregroundStyle(.secondary)
+                    Text("엔터를 눌러 시작하세요.").foregroundStyle(.secondary)
+                }
+                Spacer()
+                // 직접 설치해도 앱이 알아차린다.
+                Button("직접 내려받기…") { NSWorkspace.shared.open(Brain.nodePage) }.buttonStyle(.link).font(.system(size: 12))
+            }
+            .font(.system(size: 12.5)).padding(.top, 12)
         }
     }
 
@@ -319,5 +410,9 @@ final class OnboardingWindow: NSWindow {
         p.arguments = ["-x", "-o", "-l", String(windowNumber), url.path]
         try? p.run()
         p.waitUntilExit()
+        // 화면이 잠겨 있으면 창을 찍지 못한다. 그때는 창이 스스로 그린 것을 남긴다.
+        guard p.terminationStatus != 0, let v = contentView, let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return }
+        v.cacheDisplay(in: v.bounds, to: rep)
+        try? rep.representation(using: .png, properties: [:])?.write(to: url)
     }
 }

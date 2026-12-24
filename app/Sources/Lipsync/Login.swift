@@ -50,16 +50,28 @@ final class TokenCatcher {
     }
 }
 
-/// 로그인 명령 하나만 돌리는 터미널. 사용자는 엔터만 누른다.
+/// 정해진 명령 하나만 돌리는 터미널. 사용자는 엔터만 누른다. 로그인과 Node.js 설치에 쓴다.
 struct LoginTerminal: NSViewRepresentable {
-    enum Outcome { case started, token(String), failed(String) }
+    enum Outcome { case started, token(String), installed, failed(String) }
+    enum Job {
+        case login, node
+        var intro: String {
+            switch self {
+            case .login: "엔터를 누르면 브라우저가 열립니다. 토큰은 화면에 보이지 않고 키체인에 저장됩니다."
+            case .node: "엔터를 누르면 nodejs.org 에서 내려받아 설치합니다. 약 60MB 입니다."
+            }
+        }
+        var prompt: String { self == .login ? "claude setup-token" : "install node" }
+        var name: String { self == .login ? "로그인" : "설치" }
+    }
+    var job = Job.login
     /// 돌릴 명령. 시험할 때는 다른 것으로 바꿔 넣는다.
     let command: (path: String, args: [String])
     /// 사용자가 누르지 않아도 바로 시작한다(시험용).
     var autostart = false
     let onOutcome: (Outcome) -> Void
 
-    func makeCoordinator() -> Runner { Runner(command: command, onOutcome: onOutcome) }
+    func makeCoordinator() -> Runner { Runner(job: job, command: command, onOutcome: onOutcome) }
 
     func makeNSView(context: Context) -> TerminalView {
         let view = TerminalView(frame: .init(x: 0, y: 0, width: 660, height: 290), font: .monospacedSystemFont(ofSize: 11, weight: .regular))
@@ -67,7 +79,7 @@ struct LoginTerminal: NSViewRepresentable {
         view.nativeForegroundColor = NSColor(white: 0.92, alpha: 1)
         view.terminalDelegate = context.coordinator
         context.coordinator.view = view
-        view.feed(text: "\u{1B}[2m# 엔터를 누르면 브라우저가 열립니다. 토큰은 화면에 보이지 않고 키체인에 저장됩니다.\u{1B}[0m\r\n\r\n\u{1B}[35m$\u{1B}[0m claude setup-token")
+        view.feed(text: "\u{1B}[2m# \(job.intro)\u{1B}[0m\r\n\r\n\u{1B}[35m$\u{1B}[0m \(job.prompt)")
         DispatchQueue.main.async {
             view.window?.makeFirstResponder(view)
             if autostart { context.coordinator.start() }
@@ -80,6 +92,7 @@ struct LoginTerminal: NSViewRepresentable {
     static func dismantleNSView(_ view: TerminalView, coordinator: Runner) { coordinator.stop() }
 
     final class Runner: NSObject, TerminalViewDelegate, LocalProcessDelegate {
+        private let job: Job
         private let command: (path: String, args: [String])
         private let onOutcome: (Outcome) -> Void
         weak var view: TerminalView?
@@ -90,7 +103,8 @@ struct LoginTerminal: NSViewRepresentable {
         /// 터미널 화면의 칸 수.
         private var size = (cols: 94, rows: 18)
 
-        init(command: (path: String, args: [String]), onOutcome: @escaping (Outcome) -> Void) {
+        init(job: Job, command: (path: String, args: [String]), onOutcome: @escaping (Outcome) -> Void) {
+            self.job = job
             self.command = command
             self.onOutcome = onOutcome
         }
@@ -99,8 +113,8 @@ struct LoginTerminal: NSViewRepresentable {
             guard process == nil else { return }
             view?.feed(text: "\r\n")
             guard FileManager.default.isExecutableFile(atPath: command.path) else {
-                view?.feed(text: "\u{1B}[31m로그인 명령을 찾지 못했습니다.\u{1B}[0m\r\n")
-                return onOutcome(.failed("로그인 명령을 찾지 못했습니다."))
+                view?.feed(text: "\u{1B}[31m\(job.name) 명령을 찾지 못했습니다.\u{1B}[0m\r\n")
+                return onOutcome(.failed("\(job.name) 명령을 찾지 못했습니다."))
             }
             let home = Brain.home.appending(path: "claude")
             try? FileManager.default.createDirectory(at: home, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -118,23 +132,25 @@ struct LoginTerminal: NSViewRepresentable {
             if process?.running == true { process?.terminate() }
         }
 
-        /// 토큰 뒤에 더 나올 글이 멎으면 읽어 낸다.
-        private func finish() {
+        /// 토큰 뒤에 더 나올 글이 멎으면 읽어 낸다. 설치는 명령이 성공으로 끝났는지로 본다.
+        private func finish(ok: Bool = false) {
             guard !done else { return }
             done = true
             closing?.cancel()
-            if let token = catcher.token {
+            if job == .node, ok {
+                onOutcome(.installed)
+            } else if let token = catcher.token {
                 view?.feed(text: "\r\n\u{1B}[32m✓ 토큰을 받았습니다. 화면에는 보이지 않게 가렸습니다.\u{1B}[0m\r\n")
                 onOutcome(.token(token))
             } else if catcher.seen {
                 view?.feed(text: "\r\n\u{1B}[31m토큰을 읽지 못했습니다. 아래의 '직접 붙여 넣기'를 써 주세요.\u{1B}[0m\r\n")
                 onOutcome(.failed("토큰을 읽지 못했습니다."))
             } else {
-                onOutcome(.failed("로그인이 끝나지 않았습니다. 엔터를 눌러 다시 시작할 수 있습니다."))
+                onOutcome(.failed("\(job.name)\(job == .login ? "이" : "가") 끝나지 않았습니다. 엔터를 눌러 다시 시작할 수 있습니다."))
                 // 다시 해 볼 수 있게 처음 상태로 돌린다.
                 process = nil
                 done = false
-                view?.feed(text: "\r\n\u{1B}[35m$\u{1B}[0m claude setup-token")
+                view?.feed(text: "\r\n\u{1B}[35m$\u{1B}[0m \(job.prompt)")
                 return
             }
             stop()
@@ -143,6 +159,8 @@ struct LoginTerminal: NSViewRepresentable {
         // MARK: 명령이 찍는 글
 
         func dataReceived(slice: ArraySlice<UInt8>) {
+            // 토큰은 로그인에서만 나온다.
+            if job == .node { view?.feed(byteArray: slice); return }
             let visible = catcher.take(slice)
             if !visible.isEmpty { view?.feed(byteArray: visible[...]) }
             guard catcher.seen, !done else { return }
@@ -152,7 +170,7 @@ struct LoginTerminal: NSViewRepresentable {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: work)
         }
 
-        func processTerminated(_ source: LocalProcess, exitCode: Int32?) { finish() }
+        func processTerminated(_ source: LocalProcess, exitCode: Int32?) { finish(ok: exitCode == 0) }
 
         func getWindowSize() -> winsize {
             winsize(ws_row: UInt16(size.rows), ws_col: UInt16(size.cols), ws_xpixel: 0, ws_ypixel: 0)
