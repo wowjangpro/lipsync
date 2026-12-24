@@ -898,6 +898,64 @@ if let path = value("--transcribe") {
         }
     }
     exit(0)
+} else if arguments.first == "--type-check" {
+    // 글로 시키는 칸에 글쇠를 넣어 본다. 글쇠는 이 프로세스에만 보내므로 다른 앱으로 새지 않는다. 지금 켜진 입력기를 그대로 거친다.
+    Task { @MainActor in
+        let m = PanelModel(), panel = StatusPanel(model: m, wave: Wave())
+        var sent: [String] = [], count = 0, wrong = 0
+        m.onTyping = { panel.typing($0) }
+        m.onSubmit = { sent.append($0) }
+        panel.place(); panel.orderFrontRegardless()
+        func rest(_ s: Double) async { try? await Task.sleep(for: .seconds(s)) }
+        @MainActor func press(_ keys: [CGKeyCode]) async {
+            for k in keys {
+                for down in [true, false] {
+                    let e = CGEvent(keyboardEventSource: nil, virtualKey: k, keyDown: down)
+                    e?.flags = []
+                    e?.postToPid(getpid())
+                    await rest(0.03)
+                }
+                await rest(0.05)
+            }
+            await rest(0.15)
+        }
+        @MainActor func expect(_ name: String, _ ok: Bool) {
+            count += 1
+            if !ok { wrong += 1 }
+            print("\(ok ? "맞음" : "틀림") | \(name) | 글 '\(m.draft)' 초점 \(panel.firstResponder is NSTextView) 창 \(panel.isKeyWindow)")
+        }
+        // 두벌식이면 '한', 영문이면 'gks'.
+        let word: [CGKeyCode] = [5, 40, 1], back: CGKeyCode = 51
+        await rest(0.5)
+        m.onTyping(true); await rest(0.4)
+        await press(word)
+        let one = m.draft
+        expect("열고 침", !one.isEmpty)
+        await press([back, back, back, back])
+        expect("모두 지움", m.draft.isEmpty)
+        await press(word)
+        expect("지운 뒤 다시 침", m.draft == one)
+        panel.makeFirstResponder(nil); await rest(0.2)
+        await press(word)
+        expect("초점이 풀린 뒤에도 이어서 침", m.draft == one + one)
+        m.step = "다른 단계"; m.hearing.toggle(); await rest(0.2)
+        await press(word)
+        expect("다시 그린 뒤 침", m.draft == one + one + one)
+        await press([53]); await rest(0.3)
+        expect("Esc 로 닫아도 글이 남음", !m.typing && m.draft == one + one + one)
+        m.onTyping(true); await rest(0.4)
+        await press(word)
+        expect("다시 열어 이어 씀", m.draft == one + one + one + one)
+        await press([36]); await rest(0.3)
+        expect("Return 으로 보냄", !m.typing && m.draft.isEmpty && sent == [one + one + one + one])
+        m.onTyping(true); await rest(0.4)
+        await press(word)
+        expect("보낸 뒤 다시 열어 침", m.draft == one)
+        print("\(count)개 가운데 틀림 \(wrong)개")
+        exit(wrong == 0 ? 0 : 1)
+    }
+    NSApplication.shared.setActivationPolicy(.accessory)
+    NSApplication.shared.run()
 } else if let dir = value("--panel-live") {
     // 떠 있는 창을 실제로 띄워 상태를 바꿔 가며 찍는다. 입술이 제자리에 있는지, 잘리지 않는지, 빈 곳이 눌리는지 본다.
     Task { @MainActor in

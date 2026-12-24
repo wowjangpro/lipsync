@@ -134,7 +134,6 @@ struct WaveView: View {
 struct PanelView: View {
     @ObservedObject var model: PanelModel
     let wave: Wave
-    @FocusState private var focus: Bool
     /// 방금 바뀐 단계. 알약에 잠깐 보였다가 시킨 일로 돌아간다.
     @State private var passing: String?
     /// 지금 들리고 있는 말. 말이 그치면 곧 사라진다.
@@ -200,15 +199,13 @@ struct PanelView: View {
                 .zIndex(1)
             if model.typing {
                 HStack(spacing: 8) {
-                    TextField("시킬 일을 입력하세요", text: $model.draft)
-                        .textFieldStyle(.plain).focused($focus).foregroundStyle(.white).frame(width: 280)
-                        .onSubmit {
-                            let t = model.draft
-                            model.draft = ""
-                            model.onTyping(false)
-                            if !t.isEmpty { model.onSubmit(t) }
-                        }
-                        .onAppear { focus = true }
+                    DraftField(text: $model.draft) {
+                        let t = model.draft
+                        model.draft = ""
+                        model.onTyping(false)
+                        if !t.isEmpty { model.onSubmit(t) }
+                    }
+                    .frame(width: 280)
                     // Esc 로도, 다른 곳을 눌러도 닫히지만 눈에 보이는 길도 둔다.
                     Button { model.draft = ""; model.onTyping(false) } label: {
                         Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(.white.opacity(0.85))
@@ -349,6 +346,76 @@ enum PillLook {
     /// 뒤 화면을 흐리게 비추므로 조금 옅어도 뒤의 글자와 섞이지 않는다. 더 옅게 하면 밝은 화면 위에서 검정과 회색 상태가 잘 갈리지 않는다.
     static let alpha = ProcessInfo.processInfo.environment["LIPSYNC_PILL_ALPHA"].flatMap(Double.init) ?? 0.62
     static let blur = ProcessInfo.processInfo.environment["LIPSYNC_PILL_BLUR"] != "0"
+}
+
+/// 글로 시키는 칸. SwiftUI 의 칸은 창이 글쇠를 받는데도 초점을 얻지 못한 채 남는 일이 있어 AppKit 의 칸을 쓴다.
+struct DraftField: NSViewRepresentable {
+    @Binding var text: String
+    let onSubmit: () -> Void
+
+    final class Field: NSTextField {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            // SwiftUI 가 그리는 도중에 초점을 옮기면 그리기가 꼬인다. 그리기가 끝난 뒤에 가져온다.
+            DispatchQueue.main.async { [weak self] in self?.takeFocus() }
+        }
+
+        /// 초점이 없을 때만 가져온다. 남아 있던 글이 통째로 선택되어 다음 글쇠에 지워지지 않게 커서를 끝에 둔다.
+        func takeFocus() {
+            guard let window, currentEditor() == nil, window.makeFirstResponder(self) else { return }
+            currentEditor()?.selectedRange = NSRange(location: (stringValue as NSString).length, length: 0)
+        }
+
+        static func find(in view: NSView?) -> Field? {
+            guard let view else { return nil }
+            if let field = view as? Field { return field }
+            for v in view.subviews { if let field = find(in: v) { return field } }
+            return nil
+        }
+    }
+
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var parent: DraftField
+        init(_ parent: DraftField) { self.parent = parent }
+
+        func controlTextDidChange(_ n: Notification) {
+            guard let field = n.object as? NSTextField else { return }
+            parent.text = field.stringValue
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy command: Selector) -> Bool {
+            guard command == #selector(NSResponder.insertNewline(_:)) else { return false }
+            parent.text = textView.string
+            parent.onSubmit()
+            return true
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeNSView(context: Context) -> Field {
+        let f = Field(string: text)
+        let font = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
+        f.isBordered = false
+        f.drawsBackground = false
+        f.focusRingType = .none
+        f.font = font
+        f.textColor = .white
+        f.placeholderAttributedString = NSAttributedString(string: "시킬 일을 입력하세요", attributes: [.font: font, .foregroundColor: NSColor.white.withAlphaComponent(0.6)])
+        f.usesSingleLineMode = true
+        f.cell?.isScrollable = true
+        f.cell?.wraps = false
+        f.delegate = context.coordinator
+        f.setAccessibilityLabel("시킬 일")
+        return f
+    }
+
+    func updateNSView(_ f: Field, context: Context) {
+        context.coordinator.parent = self
+        // 조합 중인 글은 건드리지 않는다. 바꿔 넣으면 조합이 끊긴다.
+        if (f.currentEditor() as? NSTextView)?.hasMarkedText() == true { return }
+        if f.stringValue != text { f.stringValue = text }
+    }
 }
 
 /// 창 뒤의 화면을 흐리게 비춘다. 바탕을 옅게 해도 뒤의 글자와 섞이지 않는다.
@@ -509,14 +576,22 @@ final class StatusPanel: NSPanel {
     /// 쓰던 글은 닫혀도 남는다. 보내거나 취소 단추를 눌렀을 때만 지운다. 다른 창이 앞에 와서 닫혔다가 다시 열어도 이어서 쓸 수 있다.
     func typing(_ on: Bool) {
         guard model.typing != on else { return }
+        if !on {
+            // 칸이 화면에서 빠지는 도중에 편집이 끝나면 그리기가 꼬인다. 먼저 끝낸다. 비운 글이 조합을 마치며 되살아나지 않게 한다.
+            let kept = model.draft
+            makeFirstResponder(nil)
+            if model.draft != kept { model.draft = kept }
+        }
         model.typing = on
         wantsKey = on
         if on { makeKey() } else { resignKey(); orderFrontRegardless() }
     }
 
     /// 글 칸이 열려 있을 때 Esc 는 칸을 닫는다. 쓰던 글은 남는다. 글 칸이 먼저 삼키지 않게 여기서 받는다.
+    /// 창이 글쇠를 받는데 글 칸에 초점이 없으면 친 글이 조용히 사라진다. 글쇠를 넘기기 전에 초점을 되찾는다.
     override func sendEvent(_ e: NSEvent) {
         if e.type == .keyDown, e.keyCode == 53, model.typing { return typing(false) }
+        if e.type == .keyDown, model.typing { DraftField.Field.find(in: contentView)?.takeFocus() }
         super.sendEvent(e)
     }
 
