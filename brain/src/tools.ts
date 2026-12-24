@@ -144,7 +144,7 @@ function local(work: () => string) {
 /** 도구 묶음 하나는 대화 하나에만 연결된다. 대화를 새로 열 때마다 새로 만든다. */
 export const makeMacServer = () => createSdkMcpServer({
   name: 'mac',
-  version: '0.1.2',
+  version: '0.1.3',
   alwaysLoad: true,
   tools: [
     tool(

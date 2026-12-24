@@ -55,7 +55,7 @@ export const setFront = (name: string) => void (name && (front = name))
 /** 감독은 보고, 조사하고, 노트에 남길 수만 있다. 조작은 하지 못한다. */
 const makeEyes = () => createSdkMcpServer({
   name: 'eyes',
-  version: '0.1.2',
+  version: '0.1.3',
   alwaysLoad: true,
   tools: [
     tool(
